@@ -1,0 +1,334 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Keyboard isolation spike</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #14161a;
+        --card: #1d2026;
+        --text: #f2f4f7;
+        --muted: #a1a8b3;
+        --border: #2e333b;
+        --accent: #ff6b63;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        padding: 28px;
+        background: var(--bg);
+        color: var(--text);
+        font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+      }
+      h1 { margin: 0 0 6px; font-size: 24px; }
+      p { margin: 0; color: var(--muted); }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+        gap: 18px;
+        margin-top: 22px;
+      }
+      .case {
+        padding: 16px;
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+      }
+      .case h2 { margin: 0 0 4px; font-size: 15px; }
+      .case .hint { margin: 0 0 12px; font-size: 12px; color: var(--muted); }
+      .editor-host { display: block; }
+      textarea {
+        width: 100%;
+        min-height: 110px;
+        padding: 10px;
+        color: #f5f5f5;
+        background: #111318;
+        border: 1px solid #3a404a;
+        border-radius: 8px;
+        resize: vertical;
+        font: 13px/1.5 ui-monospace, monospace;
+      }
+      textarea:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+      pre {
+        margin: 22px 0 0;
+        padding: 14px;
+        max-height: 320px;
+        overflow: auto;
+        color: #c8f7c5;
+        background: #0d0f12;
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        font: 12px/1.45 ui-monospace, monospace;
+      }
+      .bad { color: #ff8b83; }
+      .good { color: #8fe39a; }
+    </style>
+    <script>
+      (() => {
+        "use strict";
+
+        const variants = ["shadow-only", "slotted-no-firewall", "slotted-firewall"];
+        const counters = {};
+        const lastTargets = {};
+        const editors = {};
+
+        for (const variant of variants) {
+          counters[variant] = {
+            windowCapture: 0,
+            documentCapture: 0,
+            documentBubble: 0,
+            windowBubble: 0,
+            guarded: 0,
+            hijacked: 0,
+          };
+          lastTargets[variant] = {};
+        }
+
+        function describe(target) {
+          if (!target) return "null";
+          const id = target.id ? `#${target.id}` : "";
+          const variant = target.dataset?.spikeVariant
+            ? `[${target.dataset.spikeVariant}]`
+            : "";
+          return `${target.tagName || "?"}${id}${variant}`;
+        }
+
+        function variantFromPath(event) {
+          const path = event.composedPath ? event.composedPath() : [];
+          for (const node of path) {
+            if (node && node.nodeType === 1 && node.dataset?.spikeVariant) {
+              return node.dataset.spikeVariant;
+            }
+          }
+          return null;
+        }
+
+        function isTypingTarget(target) {
+          if (!target || !target.tagName) return false;
+          return (
+            target.tagName === "TEXTAREA" ||
+            target.tagName === "INPUT" ||
+            target.isContentEditable
+          );
+        }
+
+        function record(phase, event) {
+          const variant = variantFromPath(event);
+          if (!variant) return;
+          const counts = counters[variant];
+          counts[phase] += 1;
+          if (isTypingTarget(event.target)) {
+            counts.guarded += 1;
+          } else {
+            counts.hijacked += 1;
+          }
+          lastTargets[variant][phase] = describe(event.target);
+          updateReadout();
+        }
+
+        // This listener is registered before the simulated YouTube listeners,
+        // exactly as a content script at document_start runs before page JS.
+        // It only stops propagation for events that originate inside a host
+        // explicitly marked for the firewall test.
+        function firewall(event) {
+          if (event.isComposing || event.keyCode === 229) return;
+          const path = event.composedPath ? event.composedPath() : [];
+          const host = path.find(
+            (node) =>
+              node &&
+              node.nodeType === 1 &&
+              node.dataset?.lectureNotesFirewall === "on",
+          );
+          if (!host) return;
+          // Same-target listeners (including YouTube's window-capture
+          // shortcut handler) are only stopped by stopImmediatePropagation.
+          event.stopImmediatePropagation();
+        }
+
+        window.addEventListener("keydown", firewall, true);
+        window.addEventListener("keyup", firewall, true);
+        window.addEventListener("keypress", firewall, true);
+
+        // Simulated YouTube global shortcut listeners. They are intentionally
+        // registered after the firewall so ordering matches the real page.
+        window.addEventListener(
+          "keydown",
+          (event) => record("windowCapture", event),
+          true,
+        );
+        document.addEventListener(
+          "keydown",
+          (event) => record("documentCapture", event),
+          true,
+        );
+        document.addEventListener(
+          "keydown",
+          (event) => record("documentBubble", event),
+          false,
+        );
+        window.addEventListener(
+          "keydown",
+          (event) => record("windowBubble", event),
+          false,
+        );
+
+        function updateReadout() {
+          const readout = document.getElementById("readout");
+          if (readout) {
+            readout.textContent = JSON.stringify({ counters, lastTargets }, null, 2);
+          }
+        }
+
+        window.__spikeEditors = editors;
+        window.__spike = {
+          reset() {
+            for (const variant of variants) {
+              counters[variant] = {
+                windowCapture: 0,
+                documentCapture: 0,
+                documentBubble: 0,
+                windowBubble: 0,
+                guarded: 0,
+                hijacked: 0,
+              };
+              lastTargets[variant] = {};
+              const editor = editors[variant];
+              if (editor) editor.value = "";
+            }
+            updateReadout();
+          },
+          focus(variant) {
+            const editor = editors[variant];
+            if (!editor) throw new Error(`No editor for ${variant}`);
+            editor.focus();
+            editor.setSelectionRange(0, 0);
+            const root = editor.getRootNode();
+            return (root.activeElement ?? document.activeElement) === editor;
+          },
+          state(variant) {
+            const editor = editors[variant];
+            return {
+              value: editor?.value ?? null,
+              selectionStart: editor?.selectionStart ?? null,
+              selectionEnd: editor?.selectionEnd ?? null,
+              activeElement: describe(document.activeElement),
+              shadowActiveElement: editor
+                ? describe(editor.getRootNode().activeElement)
+                : null,
+              counters: counters[variant],
+              lastTargets: lastTargets[variant],
+            };
+          },
+          all() {
+            return { counters, lastTargets };
+          },
+        };
+
+        // Expose a registration hook for the DOM-building script below.
+        window.__spikeRegister = (variant, editor) => {
+          editors[variant] = editor;
+        };
+        window.__spikeUpdate = updateReadout;
+      })();
+    </script>
+  </head>
+  <body>
+    <h1>Keyboard isolation spike</h1>
+    <p>
+      Each editor is a textarea. The simulated page listeners below count every
+      keydown that reaches them. The <strong>slotted + firewall</strong> editor
+      should receive no page-level key events while still accepting text,
+      arrows, undo and Enter.
+    </p>
+
+    <div class="grid">
+      <section class="case">
+        <h2>1. Shadow root only <span class="bad">(known failure)</span></h2>
+        <p class="hint">
+          Page handlers see the shadow host, not the textarea, so a real
+          YouTube-style guard would not recognize typing.
+        </p>
+        <div id="shadow-only-host" class="editor-host" data-spike-variant="shadow-only"></div>
+      </section>
+
+      <section class="case">
+        <h2>2. Light DOM + slot, no firewall</h2>
+        <p class="hint">
+          Page handlers see the real textarea, so YouTube's own typing guard
+          can work. Page shortcuts still run.
+        </p>
+        <div id="slotted-no-firewall-host" class="editor-host" data-spike-variant="slotted-no-firewall"></div>
+      </section>
+
+      <section class="case">
+        <h2>3. Light DOM + slot + firewall <span class="good">(chosen design)</span></h2>
+        <p class="hint">
+          The early window-capture firewall stops key events before page
+          handlers. Native editing must still work.
+        </p>
+        <div
+          id="slotted-firewall-host"
+          class="editor-host"
+          data-spike-variant="slotted-firewall"
+          data-lecture-notes-firewall="on"
+        ></div>
+      </section>
+    </div>
+
+    <pre id="readout" aria-live="polite"></pre>
+
+    <script>
+      // Case 1: textarea lives inside the shadow root (the common mistake).
+      {
+        const host = document.getElementById("shadow-only-host");
+        const shadow = host.attachShadow({ mode: "open" });
+        shadow.innerHTML = `
+          <style>
+            textarea {
+              width: 100%;
+              min-height: 110px;
+              padding: 10px;
+              color: #f5f5f5;
+              background: #111318;
+              border: 1px solid #3a404a;
+              border-radius: 8px;
+              resize: vertical;
+              font: 13px/1.5 ui-monospace, monospace;
+            }
+            textarea:focus { outline: 2px solid #ff6b63; outline-offset: 1px; }
+          </style>
+          <textarea id="shadow-only-editor" aria-label="Shadow-only notes"></textarea>
+        `;
+        window.__spikeRegister("shadow-only", shadow.getElementById("shadow-only-editor"));
+      }
+
+      // Case 2: textarea is a light-DOM child, rendered through a slot.
+      {
+        const host = document.getElementById("slotted-no-firewall-host");
+        const shadow = host.attachShadow({ mode: "open" });
+        shadow.innerHTML = `<slot></slot>`;
+        const editor = document.createElement("textarea");
+        editor.id = "slotted-no-firewall-editor";
+        editor.setAttribute("aria-label", "Slotted notes without firewall");
+        host.appendChild(editor);
+        window.__spikeRegister("slotted-no-firewall", editor);
+      }
+
+      // Case 3: same light-DOM editor, plus the early firewall.
+      {
+        const host = document.getElementById("slotted-firewall-host");
+        const shadow = host.attachShadow({ mode: "open" });
+        shadow.innerHTML = `<slot></slot>`;
+        const editor = document.createElement("textarea");
+        editor.id = "slotted-firewall-editor";
+        editor.setAttribute("aria-label", "Slotted notes with firewall");
+        host.appendChild(editor);
+        window.__spikeRegister("slotted-firewall", editor);
+      }
+
+      window.__spikeUpdate();
+    </script>
+  </body>
+</html>
