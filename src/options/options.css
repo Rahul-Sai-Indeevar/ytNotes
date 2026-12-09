@@ -67,3 +67,13 @@ p {
 .card p {
   color: var(--muted);
 }
+
+kbd {
+  padding: 1px 5px;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-bottom-width: 2px;
+  border-radius: 5px;
+  font: 12px/1.4 ui-monospace, monospace;
+}

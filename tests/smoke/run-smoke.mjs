@@ -1,5 +1,5 @@
 import { chromium } from "playwright";
-import { mkdtempSync, rmSync, existsSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,9 +15,17 @@ if (!existsSync(join(extensionPath, "manifest.json"))) {
 
 const fixture = `<!doctype html>
 <html lang="en">
-  <head><meta charset="utf-8" /><title>Fake Lecture - YouTube</title></head>
+  <head>
+    <meta charset="utf-8" />
+    <meta property="og:title" content="Fake Lecture" />
+    <title>Fake Lecture - YouTube</title>
+  </head>
   <body>
     <main><h1>Fake YouTube watch page</h1><video></video></main>
+    <script>
+      window.__pageKeyEvents = 0;
+      window.addEventListener("keydown", () => { window.__pageKeyEvents += 1; });
+    </script>
   </body>
 </html>`;
 
@@ -63,19 +71,58 @@ for (const [name, channel] of [
       timeout: 10_000,
     });
 
-    const shadowText = await page
-      .locator("lecture-notes-host")
-      .evaluate((host) => host.shadowRoot?.textContent ?? "");
+    const host = page.locator("lecture-notes-host");
+    const mode = async () => host.getAttribute("data-mode");
+    const shadowText = async () =>
+      host.evaluate((node) => node.shadowRoot?.textContent ?? "");
 
-    const mountedOnWatch = shadowText.includes("Scaffold active");
+    const mountedOnWatch = (await mode()) === "open" &&
+      (await shadowText()).includes("Notes");
 
-    await page
-      .locator("lecture-notes-host")
-      .evaluate((host) => host.shadowRoot?.querySelector("button")?.click());
-    await page.waitForSelector("lecture-notes-host", {
-      state: "detached",
-      timeout: 5_000,
+    // Typing must work and must not reach the page-level shortcut listener.
+    await host.evaluate((node) => {
+      const textarea = node.querySelector("textarea");
+      textarea.focus();
+      textarea.setSelectionRange(0, 0);
     });
+    await page.keyboard.type("a b");
+    const typedValue = await host.evaluate(
+      (node) => node.querySelector("textarea")?.value ?? null,
+    );
+    const pageKeyEvents = await page.evaluate(() => window.__pageKeyEvents);
+
+    // Minimize and restore.
+    await page
+      .locator('lecture-notes-host .ytn-button[data-action="minimize"]')
+      .click();
+    await page.waitForTimeout(100);
+    const minimizedBox = await host.boundingBox();
+    const minimized = Boolean(minimizedBox && minimizedBox.height <= 50);
+    await page
+      .locator('lecture-notes-host .ytn-button[data-action="minimize"]')
+      .click();
+    await page.waitForTimeout(100);
+
+    // Close then reopen from the launcher.
+    await page
+      .locator('lecture-notes-host .ytn-button[data-action="close"]')
+      .click();
+    await page.waitForFunction(
+      () =>
+        document.querySelector("lecture-notes-host")?.dataset.mode === "closed",
+    );
+    const closedMode = (await mode()) === "closed";
+    const panelHiddenWhenClosed = await page
+      .locator("lecture-notes-host .ytn-panel")
+      .isVisible()
+      .then((visible) => !visible);
+
+    await page.locator("lecture-notes-host .ytn-launcher").click();
+    await page.waitForFunction(
+      () =>
+        document.querySelector("lecture-notes-host")?.dataset.mode === "open",
+    );
+    const launcherReopened = (await mode()) === "open";
 
     // Exercise the background → content-script toggle path. This is the same
     // path used by the action button and the keyboard command.
@@ -89,10 +136,11 @@ for (const [name, channel] of [
         });
         await chrome.tabs.sendMessage(tab.id, { type: "toggle-panel" });
       });
-      await page.waitForSelector("lecture-notes-host", {
-        state: "attached",
-        timeout: 5_000,
-      });
+      await page.waitForFunction(
+        () =>
+          document.querySelector("lecture-notes-host")?.dataset.mode ===
+          "closed",
+      );
       await worker.evaluate(async () => {
         const [tab] = await chrome.tabs.query({
           active: true,
@@ -100,31 +148,91 @@ for (const [name, channel] of [
         });
         await chrome.tabs.sendMessage(tab.id, { type: "toggle-panel" });
       });
-      await page.waitForSelector("lecture-notes-host", {
-        state: "detached",
-        timeout: 5_000,
-      });
+      await page.waitForFunction(
+        () =>
+          document.querySelector("lecture-notes-host")?.dataset.mode === "open",
+      );
       toggleWorked = true;
+    }
+
+    // Drag the panel, wait for the settings write, then reload and verify the
+    // geometry and open state were restored from extension storage.
+    let geometryRestored = null;
+    const beforeDrag = await host.boundingBox();
+    if (beforeDrag) {
+      await page.mouse.move(beforeDrag.x + 60, beforeDrag.y + 22);
+      await page.mouse.down();
+      await page.mouse.move(
+        beforeDrag.x + 60 - 120,
+        beforeDrag.y + 22 - 24,
+        { steps: 8 },
+      );
+      await page.mouse.up();
+      await page.waitForTimeout(500);
+      const afterDrag = await host.boundingBox();
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await page.waitForSelector("lecture-notes-host", {
+        state: "attached",
+        timeout: 10_000,
+      });
+      await page.waitForTimeout(400);
+      const afterReload = await page.locator("lecture-notes-host").boundingBox();
+      geometryRestored = Boolean(
+        afterDrag &&
+          afterReload &&
+          Math.abs(afterDrag.x - afterReload.x) <= 2 &&
+          Math.abs(afterDrag.y - afterReload.y) <= 2 &&
+          (await page
+            .locator("lecture-notes-host")
+            .getAttribute("data-mode")) === "open",
+      );
+      if (!geometryRestored) failed = true;
+      console.log(
+        `  geometry persisted: ${geometryRestored ? "ok" : "FAIL"} (${afterDrag?.x},${afterDrag?.y} → ${afterReload?.x},${afterReload?.y})`,
+      );
     }
 
     await page.goto(homeUrl, { waitUntil: "domcontentloaded" });
     await page.waitForTimeout(500);
-    const mountedOnHome = (await page.locator("lecture-notes-host").count()) > 0;
+    const visibleOnHome = await page
+      .locator("lecture-notes-host")
+      .isVisible()
+      .catch(() => false);
 
     const pass =
-      mountedOnWatch && !mountedOnHome && (toggleWorked === null || toggleWorked);
+      mountedOnWatch &&
+      typedValue === "a b" &&
+      pageKeyEvents === 0 &&
+      minimized &&
+      closedMode &&
+      panelHiddenWhenClosed &&
+      launcherReopened &&
+      (toggleWorked === null || toggleWorked) &&
+      (geometryRestored === null || geometryRestored) &&
+      !visibleOnHome;
     if (!pass) failed = true;
+
     results.push({
       browser: name,
       mountedOnWatch,
+      typedValue,
+      pageKeyEvents,
+      minimized,
+      closedMode,
+      panelHiddenWhenClosed,
+      launcherReopened,
       backgroundToggle: toggleWorked,
-      mountedOnHome,
+      visibleOnHome,
       pass,
     });
     console.log(
-      `${name}: watch=${mountedOnWatch ? "mounted" : "MISSING"} toggle=${
-        toggleWorked === null ? "not tested" : toggleWorked ? "ok" : "FAILED"
-      } home=${mountedOnHome ? "MOUNTED (bad)" : "hidden"}`,
+      `${name}: watch=${mountedOnWatch ? "ok" : "FAIL"} typing=${
+        typedValue === "a b" ? "ok" : `FAIL(${typedValue})`
+      } pageKeys=${pageKeyEvents} minimize=${minimized ? "ok" : "FAIL"} close=${
+        closedMode && panelHiddenWhenClosed ? "ok" : "FAIL"
+      } launcher=${launcherReopened ? "ok" : "FAIL"} toggle=${
+        toggleWorked === null ? "n/a" : toggleWorked ? "ok" : "FAIL"
+      } home=${visibleOnHome ? "VISIBLE (bad)" : "hidden"}`,
     );
   } catch (error) {
     failed = true;

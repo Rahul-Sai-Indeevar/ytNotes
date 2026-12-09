@@ -1,42 +1,44 @@
-/**
- * Phase 0 scaffold.
- *
- * Proves that the extension can inject a shadow-DOM-isolated host into a
- * YouTube watch page and that the background action/command can toggle it.
- * The real panel, storage, keyboard firewall and export flows arrive in later
- * phases.
- */
 import { api } from "../shared/browser.js";
+import { NotesPanel } from "./panel.js";
+import { installKeyboardFirewall } from "./keyboard.js";
 
-const HOST_TAG = "lecture-notes-host";
-const PANEL_LABEL = "Lecture Notes for YouTube";
+const LOG = "[Lecture Notes]";
+const REFRESH_FALLBACK_MS = 1000;
+
+let panel = null;
+let panelPromise = null;
+let currentVideoId = null;
+let refreshTimer = null;
+let titleAttempts = 0;
+let lastHref = location.href;
 
 if (window.top === window && !globalThis.__lectureNotesInitialized) {
   globalThis.__lectureNotesInitialized = true;
+  installKeyboardFirewall(() => panel);
   init();
 }
 
 function init() {
   whenBodyReady(() => {
-    refresh();
+    void refresh();
 
-    // YouTube is a single-page app. Re-check whenever it navigates.
-    document.addEventListener("yt-navigate-finish", refresh);
-    window.addEventListener("popstate", refresh);
-    document.addEventListener("yt-navigate-start", refresh);
+    document.addEventListener("yt-navigate-finish", () => scheduleRefresh());
+    document.addEventListener("yt-navigate-start", () => scheduleRefresh(50));
+    document.addEventListener("yt-page-data-updated", () => scheduleRefresh(120));
+    window.addEventListener("popstate", () => scheduleRefresh());
+    window.addEventListener("hashchange", () => scheduleRefresh());
+
+    setInterval(() => {
+      if (location.href !== lastHref) {
+        lastHref = location.href;
+        scheduleRefresh();
+      }
+    }, REFRESH_FALLBACK_MS);
 
     api.runtime.onMessage.addListener((message) => {
       if (message?.type === "toggle-panel") {
-        if (isWatchPage()) {
-          if (document.querySelector(HOST_TAG)) {
-            unmount();
-          } else {
-            mount();
-          }
-        }
-        return Promise.resolve({ ok: true });
+        void handleToggle();
       }
-      return undefined;
     });
   });
 }
@@ -46,7 +48,6 @@ function whenBodyReady(callback) {
     callback();
     return;
   }
-
   const observer = new MutationObserver(() => {
     if (document.body) {
       observer.disconnect();
@@ -56,98 +57,102 @@ function whenBodyReady(callback) {
   observer.observe(document.documentElement, { childList: true, subtree: true });
 }
 
-function isWatchPage() {
-  if (location.hostname !== "www.youtube.com") return false;
-  if (location.pathname !== "/watch") return false;
-  const id = new URLSearchParams(location.search).get("v") ?? "";
-  return /^[A-Za-z0-9_-]{11}$/.test(id);
+function scheduleRefresh(delay = 0) {
+  clearTimeout(refreshTimer);
+  refreshTimer = setTimeout(() => {
+    void refresh();
+  }, delay);
 }
 
-function refresh() {
-  if (isWatchPage()) {
-    mount();
-  } else {
-    unmount();
+async function refresh() {
+  const info = getVideoInfo();
+  if (!info) {
+    panel?.setVisible(false);
+    return;
+  }
+
+  const created = await ensurePanel();
+  if (!created) return;
+
+  // The URL may have changed while the panel was being created.
+  const latest = getVideoInfo();
+  if (!latest) {
+    panel.setVisible(false);
+    return;
+  }
+
+  panel.setVisible(true);
+  if (currentVideoId !== latest.id) {
+    currentVideoId = latest.id;
+    titleAttempts = 0;
+    panel.setVideo(latest);
+  } else if (latest.title && panel.videoTitle !== latest.title) {
+    panel.setVideo({ id: latest.id, title: latest.title });
+  }
+
+  if (!latest.title && titleAttempts < 6) {
+    titleAttempts += 1;
+    scheduleRefresh(700);
   }
 }
 
-function mount() {
-  if (document.querySelector(HOST_TAG)) return;
-
-  const host = document.createElement(HOST_TAG);
-  host.setAttribute("data-lecture-notes", "scaffold");
-  host.style.cssText = [
-    "all: initial",
-    "position: fixed",
-    "right: 24px",
-    "bottom: 24px",
-    "width: 320px",
-    "z-index: 2147483000",
-    "display: block",
-  ].join(";");
-
-  const shadow = host.attachShadow({ mode: "open" });
-
-  const style = document.createElement("style");
-  style.textContent = `
-    :host { all: initial; }
-    * { box-sizing: border-box; }
-    .panel {
-      color: #f5f5f5;
-      font: 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
-      background: rgba(22, 24, 29, 0.9);
-      border: 1px solid rgba(255, 255, 255, 0.14);
-      border-radius: 12px;
-      box-shadow: 0 12px 36px rgba(0, 0, 0, 0.45);
-      padding: 12px;
-      backdrop-filter: blur(8px);
-    }
-    .row { display: flex; align-items: center; gap: 8px; }
-    h2 { margin: 0; font-size: 13px; font-weight: 650; flex: 1; }
-    p { margin: 8px 0 0; color: #b9bec8; }
-    button {
-      all: unset;
-      cursor: pointer;
-      color: #b9bec8;
-      padding: 2px 6px;
-      border-radius: 6px;
-      font-size: 16px;
-      line-height: 1;
-    }
-    button:hover { background: rgba(255,255,255,0.12); color: #fff; }
-    @supports not (backdrop-filter: blur(8px)) {
-      .panel { background: rgba(22, 24, 29, 0.98); }
-    }
-  `;
-
-  const panel = document.createElement("div");
-  panel.className = "panel";
-  panel.setAttribute("role", "region");
-  panel.setAttribute("aria-label", PANEL_LABEL);
-
-  const row = document.createElement("div");
-  row.className = "row";
-
-  const title = document.createElement("h2");
-  title.textContent = PANEL_LABEL;
-
-  const closeButton = document.createElement("button");
-  closeButton.type = "button";
-  closeButton.setAttribute("aria-label", "Close scaffold panel");
-  closeButton.title = "Close";
-  closeButton.textContent = "×";
-  closeButton.addEventListener("click", unmount);
-
-  const body = document.createElement("p");
-  body.textContent =
-    "Scaffold active. Full panel, autosave and keyboard isolation arrive in the next phases.";
-
-  row.append(title, closeButton);
-  panel.append(row, body);
-  shadow.append(style, panel);
-  document.documentElement.appendChild(host);
+async function ensurePanel() {
+  if (panel) return panel;
+  if (!panelPromise) {
+    panelPromise = (async () => {
+      try {
+        const created = new NotesPanel();
+        await created.mount();
+        panel = created;
+        return created;
+      } catch (error) {
+        console.error(LOG, "Could not create the notes panel", error);
+        return null;
+      } finally {
+        panelPromise = null;
+      }
+    })();
+  }
+  return panelPromise;
 }
 
-function unmount() {
-  document.querySelector(HOST_TAG)?.remove();
+async function handleToggle() {
+  const info = getVideoInfo();
+  if (!info) return;
+
+  const created = await ensurePanel();
+  if (!created) return;
+  panel.setVisible(true);
+  if (currentVideoId !== info.id) {
+    currentVideoId = info.id;
+    panel.setVideo(info);
+  }
+  panel.toggle();
+}
+
+function getVideoInfo() {
+  if (location.hostname !== "www.youtube.com") return null;
+  if (location.pathname !== "/watch") return null;
+  const id = new URLSearchParams(location.search).get("v") ?? "";
+  if (!/^[A-Za-z0-9_-]{11}$/.test(id)) return null;
+
+  return {
+    id,
+    title: getVideoTitle(),
+    url: location.href,
+  };
+}
+
+function getVideoTitle() {
+  const meta = document
+    .querySelector('meta[property="og:title"]')
+    ?.getAttribute("content")
+    ?.trim();
+  if (meta) return meta;
+
+  const docTitle = document.title
+    .replace(/\s*-\s*YouTube\s*$/i, "")
+    .trim();
+  if (docTitle && docTitle.toLowerCase() !== "youtube") return docTitle;
+  return "";
 }

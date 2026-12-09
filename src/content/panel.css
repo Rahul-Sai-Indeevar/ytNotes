@@ -1,0 +1,304 @@
+:host {
+  all: initial;
+  --ytn-alpha: 0.88;
+  --ytn-accent: #ff6b63;
+  --ytn-text: #eef1f5;
+  --ytn-muted: #a7aeb9;
+  --ytn-border: rgba(255, 255, 255, 0.13);
+  --ytn-panel-bg: rgba(16, 18, 23, var(--ytn-alpha));
+  --ytn-hover: rgba(255, 255, 255, 0.11);
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+.ytn-panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  color: var(--ytn-text);
+  background: var(--ytn-panel-bg);
+  border: 1px solid var(--ytn-border);
+  border-radius: 12px;
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.48);
+  backdrop-filter: blur(10px) saturate(1.1);
+  -webkit-backdrop-filter: blur(10px) saturate(1.1);
+  font: 13px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  pointer-events: auto;
+}
+
+.ytn-header {
+  display: flex;
+  flex: 0 0 44px;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 0 8px 0 10px;
+  border-bottom: 1px solid var(--ytn-border);
+  background: rgba(255, 255, 255, 0.025);
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+}
+
+.ytn-header:active {
+  cursor: grabbing;
+}
+
+.ytn-grip {
+  flex: 0 0 auto;
+  color: var(--ytn-muted);
+  font-size: 11px;
+  letter-spacing: -1px;
+  opacity: 0.7;
+}
+
+.ytn-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ytn-text);
+  font-size: 13px;
+  font-weight: 650;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.ytn-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 2px;
+}
+
+.ytn-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  margin: 0;
+  padding: 0;
+  color: var(--ytn-muted);
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+  font: inherit;
+}
+
+.ytn-button:hover {
+  color: var(--ytn-text);
+  background: var(--ytn-hover);
+}
+
+.ytn-button:active {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.ytn-button:focus-visible,
+.ytn-launcher:focus-visible,
+.ytn-resize:focus-visible,
+.ytn-opacity input:focus-visible {
+  outline: 2px solid var(--ytn-accent);
+  outline-offset: 1px;
+}
+
+.ytn-button svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+
+.ytn-editor {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  background: transparent;
+}
+
+::slotted(textarea) {
+  position: absolute !important;
+  inset: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+  margin: 0 !important;
+  padding: 12px 14px !important;
+  color: var(--ytn-text) !important;
+  background: transparent !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  outline: none !important;
+  resize: none !important;
+  box-shadow: none !important;
+  font: 14px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace !important;
+  tab-size: 2 !important;
+  overflow: auto !important;
+  overflow-wrap: break-word !important;
+  overscroll-behavior: contain !important;
+  scrollbar-color: rgba(255, 255, 255, 0.28) transparent !important;
+  caret-color: var(--ytn-accent) !important;
+  color-scheme: dark !important;
+}
+
+.ytn-placeholder {
+  position: absolute;
+  top: 12px;
+  right: 14px;
+  left: 14px;
+  color: rgba(238, 241, 245, 0.36);
+  font: 14px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  pointer-events: none;
+  user-select: none;
+}
+
+.ytn-footer {
+  display: flex;
+  flex: 0 0 30px;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 0 10px;
+  border-top: 1px solid var(--ytn-border);
+  background: rgba(255, 255, 255, 0.02);
+  color: var(--ytn-muted);
+  font-size: 11px;
+  user-select: none;
+}
+
+.ytn-status {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.ytn-count {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  opacity: 0.85;
+}
+
+.ytn-opacity {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  margin-left: 2px;
+}
+
+.ytn-opacity input {
+  width: 52px;
+  height: 16px;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--ytn-accent);
+  cursor: pointer;
+}
+
+.ytn-resize {
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  background:
+    linear-gradient(135deg, transparent 45%, rgba(255, 255, 255, 0.5) 46%, rgba(255, 255, 255, 0.5) 55%, transparent 56%),
+    linear-gradient(135deg, transparent 65%, rgba(255, 255, 255, 0.32) 66%, rgba(255, 255, 255, 0.32) 75%, transparent 76%);
+  cursor: nwse-resize;
+  opacity: 0.7;
+  touch-action: none;
+}
+
+.ytn-resize:hover,
+.ytn-resize:focus-visible {
+  opacity: 1;
+}
+
+.ytn-launcher {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 36px;
+  height: 104px;
+  padding: 10px 0;
+  color: var(--ytn-text);
+  background: var(--ytn-panel-bg);
+  border: 1px solid var(--ytn-border);
+  border-right: 0;
+  border-radius: 10px 0 0 10px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  cursor: pointer;
+  font: 11px/1 system-ui, -apple-system, "Segoe UI", sans-serif;
+  letter-spacing: 0.04em;
+  writing-mode: vertical-rl;
+  text-orientation: mixed;
+  pointer-events: auto;
+}
+
+.ytn-launcher:hover {
+  background: rgba(30, 33, 40, var(--ytn-alpha));
+}
+
+.ytn-launcher svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+:host([data-mode="closed"]) .ytn-panel {
+  display: none !important;
+}
+
+:host([data-mode="open"]) .ytn-launcher {
+  display: none !important;
+}
+
+.ytn-panel[data-minimized="true"] .ytn-editor,
+.ytn-panel[data-minimized="true"] .ytn-footer,
+.ytn-panel[data-minimized="true"] .ytn-resize {
+  display: none !important;
+}
+
+.ytn-panel[data-minimized="true"] .ytn-header {
+  border-bottom: 0;
+}
+
+@supports not (backdrop-filter: blur(10px)) {
+  .ytn-panel,
+  .ytn-launcher {
+    background: rgba(16, 18, 23, 0.97);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ytn-panel,
+  .ytn-launcher,
+  .ytn-button {
+    transition: none !important;
+  }
+}

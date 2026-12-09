@@ -1,8 +1,8 @@
 # Lecture Notes for YouTube
 
-A cross-browser extension that puts a translucent, resizable notes panel directly on YouTube lecture pages. Notes are saved per video as a draft, can be exported as a file, and typing in the panel does not trigger YouTube's Space/K/J/L/arrow-key shortcuts.
+A cross-browser extension that puts a translucent, resizable notes panel directly on YouTube lecture pages. Notes will be saved per video as a draft, can be exported as a file, and typing in the panel does not trigger YouTube's Space/K/J/L/arrow-key shortcuts.
 
-> **Status: Phase 0 complete.** The extension scaffold loads in Chromium-based browsers, and the keyboard-isolation approach has been validated in Chrome, Edge and Firefox. The full UI, persistence, export and AI features are scheduled in the phases below.
+> **Status: Phase 1 complete (v0.2.0).** The real panel shell is working: shadow-DOM chrome, a slotted light-DOM textarea, drag, resize, minimize, close/launcher, opacity, persisted geometry, and the spike-validated keyboard firewall. Per-video autosave, polished export and fullscreen handling are the next phases.
 
 > Not affiliated with, endorsed by, or sponsored by YouTube or Google.
 
@@ -62,9 +62,9 @@ A cross-browser extension that puts a translucent, resizable notes panel directl
 | Phase | Description | Status |
 |---|---|---|
 | 0 | Keyboard spike, repo scaffold, build, manifests, icons, smoke test | **Complete** |
-| 1 | Real panel UI: shadow DOM, light-DOM textarea, drag, resize, minimize, translucency | Not started |
+| 1 | Real panel UI: shadow DOM, light-DOM textarea, drag, resize, minimize, translucency | **Complete** |
 | 2 | Per-video storage, autosave, draft restore, save queue, quota handling | Not started |
-| 3 | Production keyboard/mouse firewall on real YouTube | Not started |
+| 3 | Keyboard/mouse firewall on real YouTube | Firewall built; live matrix pending |
 | 4 | Markdown/TXT export, clipboard, clear/undo, close dialog | Not started |
 | 5 | SPA navigation, fullscreen, ads/live/playlist hardening | Not started |
 | 6 | Background action/command, options page, notes library, import/export | Not started |
@@ -80,6 +80,18 @@ A cross-browser extension that puts a translucent, resizable notes panel directl
 - Options page placeholder.
 - Reproducible keyboard-isolation spike under `tests/spike/`.
 - Automated extension smoke test under `tests/smoke/`.
+
+### Phase 1 deliverables
+
+- Real panel host with shadow-DOM chrome and a slotted, light-DOM `<textarea>`.
+- Header toolbar: minimize, basic TXT download, clear, close.
+- Drag by the header, corner resize, viewport clamping and minimum/maximum sizes.
+- Minimize/restore and a closed-state launcher tab on the right edge.
+- Translucent background with a blur fallback and an opacity slider.
+- Geometry, open/minimized state and opacity persisted in `storage.local`.
+- Keyboard firewall integrated at `document_start`; pointer/click isolation on the panel host.
+- Basic TXT download and clear are interim implementations; Phase 4 upgrades them to metadata-rich Markdown/TXT, clipboard copy, custom dialogs and undo.
+- Automated smoke coverage for typing isolation, minimize, close/reopen, background toggle, geometry persistence across reload, and hiding off watch pages.
 
 ---
 
@@ -98,7 +110,7 @@ Load the unpacked extension:
   1. Open `chrome://extensions` (or `edge://extensions`).
   2. Enable **Developer mode**.
   3. Choose **Load unpacked** and select `dist/chrome`.
-  4. Open a YouTube watch page. The Phase 0 scaffold panel appears in the bottom-right corner.
+  4. Open a YouTube watch page. The notes panel appears on the right side; if it was closed last time, click the vertical **Notes** tab on the right edge.
 - **Firefox**
   1. Open `about:debugging#/runtime/this-firefox`.
   2. Choose **Load Temporary Add-on…**.
@@ -111,8 +123,9 @@ After rebuilding, reload the extension and refresh the YouTube tab. Chrome does 
 
 ```powershell
 npm run build     # produce dist/chrome and dist/firefox
+npm test          # manifest and settings-normalization unit tests
 npm run spike     # keyboard-isolation experiment in Chrome, Edge and Firefox
-npm run smoke     # load the extension in Chrome for Testing and Edge, verify injection/toggle
+npm run smoke     # load the extension in Chromium/Edge and exercise the panel
 ```
 
 The spike uses Playwright. Install its browsers once:
@@ -137,7 +150,10 @@ Recent branded Chrome builds block `--load-extension` when the browser is starte
 │  │  ├─ chrome.json     # Chrome/Edge service-worker background
 │  │  └─ firefox.json    # Firefox event-page background + gecko id
 │  ├─ content/
-│  │  └─ index.js        # Phase 0 scaffold; becomes the panel bootstrap
+│  │  ├─ index.js        # bootstrap, watch-page detection, SPA refresh
+│  │  ├─ panel.js        # panel class: DOM, drag, resize, state, basic save
+│  │  ├─ panel.css       # shadow-root panel styling
+│  │  └─ keyboard.js     # early keyboard firewall
 │  ├─ background/
 │  │  └─ index.js        # action click, command, options, future AI proxy
 │  ├─ options/
@@ -145,11 +161,13 @@ Recent branded Chrome builds block `--load-extension` when the browser is starte
 │  │  ├─ options.css
 │  │  └─ options.js
 │  ├─ shared/
-│  │  └─ browser.js      # cross-browser API wrapper
+│  │  ├─ browser.js      # cross-browser API wrapper
+│  │  └─ storage.js      # settings schema, normalization, write queue
 │  └─ assets/icons/      # generated 16/32/48/128 PNGs
 ├─ tests/
 │  ├─ spike/             # keyboard-isolation experiment + runner
-│  └─ smoke/             # extension injection/toggle smoke test
+│  ├─ smoke/             # extension/panel smoke test
+│  └─ unit/              # manifest and settings tests
 ├─ tools/
 │  ├─ build.mjs          # esbuild + manifest generation + assets
 │  └─ make-icons.ps1     # reproducible icon generation
@@ -166,7 +184,8 @@ Recent branded Chrome builds block `--load-extension` when the browser is starte
 
 1. **Content script** (`content.js`)
    - Runs at `document_start` so the keyboard firewall is registered before YouTube's own scripts.
-   - Owns the panel host, shadow root, editor, autosave lifecycle and YouTube SPA/fullscreen handling.
+   - Owns the panel host, shadow root, slotted editor, drag/resize/minimize behavior, SPA refresh and—in the next phase—autosave.
+   - Installs pointer/click isolation so panel interactions do not reach YouTube's player.
 2. **Background** (`background.js`)
    - Chrome: MV3 service worker.
    - Firefox: MV3 event page.
@@ -174,20 +193,22 @@ Recent branded Chrome builds block `--load-extension` when the browser is starte
 3. **Options/library page**
    - Settings, per-video notes list, search, export/import and storage usage.
 4. **Extension storage** (`storage.local`)
-   - Settings and per-video drafts. Not visible to YouTube page scripts.
+   - Panel settings now; per-video drafts from Phase 2. Not visible to YouTube page scripts.
 
 ### Panel DOM shape
 
 ```html
-<lecture-notes-host>                  <!-- light DOM, fixed position -->
+<lecture-notes-host data-mode="open">   <!-- light DOM, fixed position -->
   #shadow-root
     <style>…panel styling…</style>
-    <div class="panel">
-      <header>…toolbar…</header>
-      <div class="editor"><slot></slot></div>
-      <footer>…status…</footer>
+    <div class="ytn-panel">
+      <header class="ytn-header">…toolbar…</header>
+      <div class="ytn-editor"><slot></slot></div>
+      <footer class="ytn-footer">…status, counts, opacity…</footer>
+      <div class="ytn-resize"></div>
     </div>
-  <textarea>…</textarea>              <!-- light DOM child, assigned to slot -->
+    <button class="ytn-launcher">…closed-state tab…</button>
+  <textarea>…</textarea>                <!-- light DOM child, assigned to slot -->
 </lecture-notes-host>
 ```
 
@@ -219,13 +240,15 @@ The textarea deliberately stays in the **light DOM**. It is rendered through a s
 
 Notes are keyed by the 11-character YouTube video ID. The same lecture opened from a playlist, a timestamp link or a different session resolves to the same draft.
 
-### Save pipeline
+### Save pipeline (planned, Phase 2)
 
 - Input is debounced by ~500 ms with a maximum wait of ~2 s during continuous typing.
 - A single-writer queue guarantees an older `storage.set` cannot finish after a newer one.
 - Drafts are flushed on SPA navigation, `visibilitychange → hidden`, `pagehide`, clear and close.
 - Empty content removes the note key (clear really clears), while an in-memory undo buffer covers accidental clears.
 - Quota failures show a persistent warning with an immediate export option; text is never dropped from memory.
+
+The current Phase 1 build persists only panel settings. Text survives closing/reopening the panel within the same page, but a page reload does not restore it yet.
 
 ---
 
@@ -443,17 +466,19 @@ Estimates assume one developer and include manual QA time.
 
 **Acceptance:** all three engines pass the spike; the scaffold mounts only on valid watch pages; background toggle works; `npm run build`, `npm run spike` and `npm run smoke` succeed.
 
-### Phase 1 — Panel shell (1–1.5 days)
+### Phase 1 — Panel shell (1–1.5 days) — complete
 
-- [ ] Replace the scaffold with the real host: shadow root, slotted light-DOM textarea, toolbar and footer.
-- [ ] Translucent background, blur fallback, opacity control.
-- [ ] Drag by header; corner resize; min/max and viewport clamping.
-- [ ] Minimize/restore; closed-state launcher tab.
-- [ ] Persist geometry, open/minimized state and opacity.
-- [ ] Focus behavior: opening the panel does not steal focus; clicking panel chrome focuses the editor.
-- [ ] Accessible labels, focus rings, reduced-motion support.
+- [x] Replace the scaffold with the real host: shadow root, slotted light-DOM textarea, toolbar and footer.
+- [x] Translucent background, blur fallback, opacity control.
+- [x] Drag by header; corner resize; min/max and viewport clamping.
+- [x] Minimize/restore; closed-state launcher tab.
+- [x] Persist geometry, open/minimized state and opacity.
+- [x] Focus behavior: opening the panel does not steal focus; clicking panel chrome focuses the editor.
+- [x] Accessible labels, focus rings, reduced-motion support.
 
 **Acceptance:** every mandatory control works and survives reload; panel remains usable at 100/125/150% zoom and on small windows; no YouTube CSS bleed.
+
+**Verification:** automated smoke passes in Chromium (Chrome for Testing) and Edge. It checks typing isolation, minimize, close/reopen, background toggle, geometry restoration after reload, and hiding on non-watch pages. Branded Chrome and Firefox remain in the manual QA matrix.
 
 ### Phase 2 — Notes persistence (1 day)
 
@@ -470,13 +495,16 @@ Estimates assume one developer and include manual QA time.
 
 ### Phase 3 — Keyboard and mouse isolation on real YouTube (0.5–1 day)
 
-- [ ] Port the validated firewall into the content script.
-- [ ] Implement pointer/click isolation, including fullscreen.
-- [ ] Add `Ctrl/Cmd+S` and `Esc`; keep native clipboard/undo.
+- [x] Port the validated firewall into the content script.
+- [x] Implement pointer/click isolation on the panel host.
+- [x] Add `Ctrl/Cmd+S` and `Esc`; keep native clipboard/undo.
+- [ ] Validate pointer/click isolation in fullscreen (depends on Phase 5 host migration).
 - [ ] Run the full keyboard matrix on live YouTube in Chrome, Edge and Firefox.
 - [ ] Document any browser-specific behavior.
 
 **Acceptance:** while the editor is focused, no YouTube shortcut fires; while focus is outside the panel, all shortcuts work normally; typing, IME, selection, undo, paste and Enter work; clicking the panel never pauses the video.
+
+**Current state:** the firewall is integrated early (Phase 1) and passes the simulated spike plus smoke test, where page-level key events stay at zero. The live YouTube matrix is still required before this phase is considered complete.
 
 ### Phase 4 — Save, clear and close (1 day)
 
@@ -546,13 +574,19 @@ Estimates assume one developer and include manual QA time.
 
 ```powershell
 npm run spike   # keyboard isolation in Chrome, Edge, Playwright Firefox
-npm run smoke   # built extension injection + background toggle (Chromium, Edge)
-npm test        # Node unit tests (added in Phases 2/4)
+npm run smoke   # built extension + panel behavior (Chromium, Edge)
+npm test        # manifest and settings-normalization unit tests
 ```
 
 - The spike asserts typing, caret movement, undo, Backspace, Enter and zero page-level key events for the chosen design.
-- The smoke test serves a fake YouTube page, loads the built extension, verifies mounting only on watch URLs, exercises the close button and background toggle, and verifies the host disappears off watch pages.
-- Unit tests will cover video-ID parsing, filename sanitization, Markdown export, hashing, settings merge, geometry clamping and import validation.
+- The smoke test serves a fake YouTube page, loads the built extension, and verifies:
+  - mounting only on valid watch URLs;
+  - typing works in the real panel while the fake page's global key listener sees **zero** keydowns;
+  - minimize and restore;
+  - close hides the panel, the launcher reopens it, and background toggle works;
+  - a header drag survives a page reload (settings storage);
+  - the host is hidden on the YouTube home page.
+- Unit tests currently cover manifest invariants and settings normalization. Later phases add video-ID parsing, filename sanitization, Markdown export, hashing and import validation.
 
 ### Manual real-YouTube matrix
 
@@ -604,6 +638,16 @@ Key compatibility choices:
 
 ## Limitations and non-goals
 
+### Current Phase 1 build
+
+- Notes are **not autosaved yet**. Text survives minimize/close/reopen within the same page, but a page reload loses it. Phase 2 adds per-video drafts.
+- The download button writes a basic `.txt` file. Metadata-rich Markdown/TXT, clipboard copy and the export prompt arrive in Phase 4.
+- Clear uses the browser's native confirm and has no undo toast yet.
+- Fullscreen host migration is not implemented; the panel may be hidden or clipped in fullscreen until Phase 5.
+- The live YouTube keyboard matrix has not been run yet; the firewall is proven against the simulation and smoke fixture.
+
+### General
+
 - No mobile YouTube, YouTube Music, embedded players, or YouTube Kids.
 - Browser-level `Esc` exits fullscreen and cannot be intercepted.
 - The live YouTube DOM and keyboard implementation can change; the architecture minimizes brittle selectors, but ongoing QA is required.
@@ -618,10 +662,13 @@ Key compatibility choices:
 
 | Symptom | Fix |
 |---|---|
-| Panel does not appear | Confirm the URL is `https://www.youtube.com/watch?v=…`, enable Developer mode, reload the extension, refresh the tab |
+| Panel does not appear | Confirm the URL is `https://www.youtube.com/watch?v=…`, enable Developer mode, reload the extension, refresh the tab; check the right-edge **Notes** launcher if the panel was closed |
 | Panel is visible but dead after an update | Refresh the YouTube tab; the old content-script context was invalidated |
 | Toolbar button does nothing | On non-YouTube pages it opens the options/library page; on YouTube check that the content script loaded |
 | Shortcuts still affect the video while typing | Record browser/version and the exact key, then rerun `npm run spike`; Phase 3 will validate against live YouTube |
+| Notes disappear after reload | Expected in the Phase 1 build; per-video autosave is Phase 2. Use the download button for a temporary copy |
+| Download produces a `.txt` file | Expected; Phase 4 adds Markdown, metadata and clipboard options |
+| Panel is clipped in fullscreen | Fullscreen host migration is Phase 5; use the normal player for now |
 | Notes missing after closing | Drafts are per video; check the same video ID, and inspect extension storage from the options page (Phase 2 onward) |
 | Firefox add-on disappears | Temporary add-ons are removed on restart; load again or install a signed build |
 

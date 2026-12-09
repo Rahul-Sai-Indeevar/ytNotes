@@ -1,6 +1,6 @@
 {
   "name": "lecture-notes-for-youtube",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "A cross-browser extension that adds a translucent, resizable notes panel to YouTube lectures.",
@@ -9,7 +9,7 @@
     "watch": "node tools/build.mjs --watch",
     "spike": "node tests/spike/run-spike.mjs",
     "smoke": "node tests/smoke/run-smoke.mjs",
-    "test": "node --test tests/unit/manifest.test.mjs"
+    "test": "node --test tests/unit/manifest.test.mjs tests/unit/storage.test.mjs tests/unit/storage-queue.test.mjs"
   },
   "devDependencies": {
     "esbuild": "^0.28.2",

@@ -89,6 +89,7 @@ async function bundle({ entry, outfile, target, label }) {
       sourcemap: true,
       minify: false,
       legalComments: "none",
+      loader: { ".css": "text" },
       logLevel: "silent",
     });
   } catch (error) {
