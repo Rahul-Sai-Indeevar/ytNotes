@@ -1,4 +1,6 @@
 import panelCss from "./panel.css";
+import { api, isExtensionContextValid } from "../shared/browser.js";
+import { deleteNote, loadNote, noteKey, saveNote } from "../shared/notes.js";
 import {
   HEADER_HEIGHT,
   MARGIN,
@@ -32,12 +34,27 @@ export class NotesPanel {
     this.geom = null;
     this.videoId = null;
     this.videoTitle = "";
+    this.videoUrl = "";
     this.visible = true;
     this.abort = new AbortController();
     this.drag = null;
     this.resizeState = null;
     this.opacityTimer = null;
     this.geometryTimer = null;
+
+    this.note = null;
+    this.dirty = false;
+    this.lastSavedContent = "";
+    this.saveTimer = null;
+    this.maxWaitTimer = null;
+    this.writeChain = Promise.resolve();
+    this.loadToken = 0;
+    this.undoClear = null;
+    this.undoTimer = null;
+    this.conflict = null;
+    this.conflictActive = false;
+    this.onStorageChanged = (changes, areaName) =>
+      this.handleStorageChanged(changes, areaName);
   }
 
   async mount() {
@@ -54,6 +71,7 @@ export class NotesPanel {
     this.build();
     this.applyAll();
     this.attachEvents();
+    api.storage.onChanged.addListener(this.onStorageChanged);
     return this;
   }
 
@@ -114,13 +132,40 @@ export class NotesPanel {
     this.placeholder = placeholder;
     editor.append(slot, placeholder);
 
+    const conflict = el("div", { class: "ytn-conflict", hidden: true });
+    const conflictText = el("span", { class: "ytn-conflict-text" });
+    conflictText.textContent = "Another tab changed this note.";
+    const reloadButton = document.createElement("button");
+    reloadButton.type = "button";
+    reloadButton.className = "ytn-mini-button";
+    reloadButton.dataset.action = "reload";
+    reloadButton.textContent = "Reload";
+    reloadButton.addEventListener("click", () => this.reloadConflict());
+    const keepButton = document.createElement("button");
+    keepButton.type = "button";
+    keepButton.className = "ytn-mini-button";
+    keepButton.dataset.action = "keep";
+    keepButton.textContent = "Keep mine";
+    keepButton.addEventListener("click", () => this.keepConflict());
+    conflict.append(conflictText, reloadButton, keepButton);
+    this.conflictEl = conflict;
+
     const footer = el("div", { class: "ytn-footer" });
     const status = el("span", {
       class: "ytn-status",
       "aria-live": "polite",
     });
-    status.textContent = "Local draft";
+    status.textContent = "New draft";
     this.statusEl = status;
+
+    const undo = document.createElement("button");
+    undo.type = "button";
+    undo.className = "ytn-undo";
+    undo.textContent = "Undo";
+    undo.title = "Undo clear";
+    undo.hidden = true;
+    undo.addEventListener("click", () => this.undoClearAction());
+    this.undoEl = undo;
 
     const count = el("span", { class: "ytn-count" });
     this.countEl = count;
@@ -139,7 +184,7 @@ export class NotesPanel {
     this.opacityEl = opacity;
     opacityLabel.append(opacity);
 
-    footer.append(status, count, opacityLabel);
+    footer.append(status, undo, count, opacityLabel);
 
     const resize = el("div", {
       class: "ytn-resize",
@@ -150,7 +195,7 @@ export class NotesPanel {
     });
     this.resizeEl = resize;
 
-    panel.append(header, editor, footer, resize);
+    panel.append(header, editor, conflict, footer, resize);
 
     const launcher = document.createElement("button");
     launcher.type = "button";
@@ -184,7 +229,7 @@ export class NotesPanel {
   attachEvents() {
     const { signal } = this.abort;
 
-    this.textarea.addEventListener("input", () => this.updateFromInput(), {
+    this.textarea.addEventListener("input", () => this.handleInput(), {
       signal,
     });
 
@@ -518,17 +563,250 @@ export class NotesPanel {
     if (this.statusEl) this.statusEl.textContent = text;
   }
 
-  setVideo({ id, title }) {
-    const changed = this.videoId !== id;
+  async setVideo({ id, title, url }) {
+    if (!id) return;
+
+    if (this.videoId === id) {
+      this.videoTitle = title || this.videoTitle;
+      this.videoUrl = url || this.videoUrl;
+      if (this.note) {
+        this.note.title = this.videoTitle;
+        this.note.url = this.videoUrl;
+      }
+      this.updateTitle();
+      return;
+    }
+
+    await this.flush();
+
+    const token = ++this.loadToken;
     this.videoId = id;
     this.videoTitle = title || "";
-    if (this.titleEl) {
-      this.titleEl.title = title ? `Notes — ${title}` : "Notes";
-    }
-    if (changed && this.textarea) {
+    this.videoUrl = url || location.href;
+    this.note = null;
+    this.lastSavedContent = "";
+    this.dirty = false;
+    this.hideConflict();
+    this.hideUndo();
+    this.updateTitle();
+    if (this.textarea) {
       this.textarea.value = "";
       this.updateFromInput();
     }
+    this.setStatus("Loading draft…");
+
+    try {
+      const note = await loadNote(id);
+      if (token !== this.loadToken || this.videoId !== id) return;
+      if (note) {
+        this.note = note;
+        this.textarea.value = note.content;
+        this.lastSavedContent = note.content;
+        this.dirty = false;
+        this.updateFromInput();
+        this.setStatus(note.content.trim() ? "Draft restored" : "New draft");
+      } else {
+        this.setStatus("New draft");
+      }
+    } catch (error) {
+      console.warn("[Lecture Notes] Could not load the draft", error);
+      if (token === this.loadToken) {
+        this.setStatus(
+          isExtensionContextValid()
+            ? "Could not load draft"
+            : "Extension reloaded — refresh the page",
+        );
+      }
+    }
+  }
+
+  updateTitle() {
+    if (!this.titleEl) return;
+    this.titleEl.title = this.videoTitle
+      ? `Notes — ${this.videoTitle}`
+      : "Notes";
+  }
+
+  handleInput() {
+    this.dirty = true;
+    this.hideUndo();
+    this.updateFromInput();
+    this.setStatus("Unsaved changes");
+    this.scheduleSave();
+  }
+
+  scheduleSave() {
+    clearTimeout(this.saveTimer);
+    this.saveTimer = setTimeout(() => {
+      void this.flush();
+    }, 500);
+    if (!this.maxWaitTimer) {
+      this.maxWaitTimer = setTimeout(() => {
+        void this.flush();
+      }, 2000);
+    }
+  }
+
+  async flush() {
+    clearTimeout(this.saveTimer);
+    clearTimeout(this.maxWaitTimer);
+    this.saveTimer = null;
+    this.maxWaitTimer = null;
+
+    const id = this.videoId;
+    if (!id || !this.textarea || this.conflictActive) return;
+    const content = this.textarea.value;
+
+    if (!content.trim()) {
+      if (!this.note && !this.lastSavedContent) {
+        this.dirty = false;
+        this.setStatus("New draft");
+        return;
+      }
+      this.writeChain = this.writeChain
+        .then(async () => {
+          if (!isExtensionContextValid()) {
+            throw new Error("Extension context invalidated");
+          }
+          await deleteNote(id);
+          if (this.videoId !== id) return;
+          this.note = null;
+          this.lastSavedContent = "";
+          if (this.textarea?.value === "") {
+            this.dirty = false;
+            this.setStatus("Empty draft removed");
+          }
+        })
+        .catch((error) => {
+          console.warn("[Lecture Notes] Could not remove the empty draft", error);
+          this.dirty = true;
+          this.setStatus(
+            isExtensionContextValid()
+              ? "Could not save - download a copy"
+              : "Extension reloaded - refresh the page",
+          );
+        });
+      await this.writeChain;
+      return;
+    }
+
+    if (content === this.lastSavedContent && this.note) {
+      this.dirty = false;
+      this.setStatus("Saved locally");
+      return;
+    }
+
+    const now = Date.now();
+    const note = {
+      videoId: id,
+      title: this.videoTitle || this.note?.title || "",
+      channel: this.note?.channel || "",
+      url: this.videoUrl || this.note?.url || location.href,
+      content,
+      createdAt: this.note?.createdAt ?? now,
+      updatedAt: now,
+      lastExportedAt: this.note?.lastExportedAt ?? null,
+      lastExportedHash: this.note?.lastExportedHash ?? null,
+    };
+
+    this.setStatus("Saving…");
+    this.writeChain = this.writeChain
+      .then(async () => {
+        if (!isExtensionContextValid()) {
+          throw new Error("Extension context invalidated");
+        }
+        await saveNote(note);
+        if (this.videoId !== id) return;
+        this.note = note;
+        this.lastSavedContent = content;
+        if (this.textarea.value === content) {
+          this.dirty = false;
+          this.setStatus("Saved locally");
+        }
+      })
+      .catch((error) => {
+        console.warn("[Lecture Notes] Could not save the draft", error);
+        this.dirty = true;
+        this.setStatus(
+          isExtensionContextValid()
+            ? "Could not save — download a copy"
+            : "Extension reloaded — refresh the page",
+        );
+      });
+
+    await this.writeChain;
+  }
+
+  handleStorageChanged(changes, areaName) {
+    if (areaName && areaName !== "local") return;
+    if (!this.videoId || !(noteKey(this.videoId) in changes)) return;
+
+    const newValue = changes[noteKey(this.videoId)].newValue;
+    const newContent =
+      typeof newValue?.content === "string" ? newValue.content : "";
+
+    if (
+      newContent === this.lastSavedContent &&
+      (newValue?.updatedAt ?? null) === (this.note?.updatedAt ?? null)
+    ) {
+      return;
+    }
+
+    if (this.textarea && newContent === this.textarea.value) {
+      if (newValue) this.note = newValue;
+      this.lastSavedContent = newContent;
+      return;
+    }
+
+    if (this.dirty || this.textarea?.value !== this.lastSavedContent) {
+      this.showConflict(newValue);
+      return;
+    }
+
+    this.applyExternalNote(newValue);
+  }
+
+  showConflict(note) {
+    this.conflict = note ?? null;
+    this.conflictActive = true;
+    clearTimeout(this.saveTimer);
+    clearTimeout(this.maxWaitTimer);
+    this.saveTimer = null;
+    this.maxWaitTimer = null;
+    if (this.conflictEl) this.conflictEl.hidden = false;
+    this.setStatus("Conflict — another tab changed this note");
+  }
+
+  hideConflict() {
+    this.conflict = null;
+    this.conflictActive = false;
+    if (this.conflictEl) this.conflictEl.hidden = true;
+  }
+
+  reloadConflict() {
+    const external = this.conflict;
+    this.hideConflict();
+    this.applyExternalNote(external);
+  }
+
+  keepConflict() {
+    this.hideConflict();
+    this.dirty = true;
+    this.setStatus("Keeping this tab's version");
+    this.scheduleSave();
+  }
+
+  applyExternalNote(note) {
+    this.note = note ?? null;
+    this.lastSavedContent = note?.content ?? "";
+    if (this.textarea) {
+      this.textarea.value = note?.content ?? "";
+      this.updateFromInput();
+    }
+    this.dirty = false;
+    this.setStatus(
+      note ? "Synced from another tab" : "Draft deleted in another tab",
+    );
   }
 
   setVisible(visible) {
@@ -554,6 +832,7 @@ export class NotesPanel {
   }
 
   close() {
+    void this.flush();
     this.settings.open = false;
     this.blurEditor();
     this.applyAll();
@@ -610,17 +889,47 @@ export class NotesPanel {
     setTimeout(() => URL.revokeObjectURL(url), 30_000);
 
     this.setStatus("Downloaded a copy");
-    setTimeout(() => this.setStatus("Local draft"), 2500);
+    setTimeout(
+      () => this.setStatus(this.dirty ? "Unsaved changes" : "Saved locally"),
+      2500,
+    );
   }
 
   clear() {
     const value = this.textarea?.value ?? "";
     if (!value) return;
     if (!window.confirm("Clear all notes for this video?")) return;
+
+    this.undoClear = value;
+    clearTimeout(this.undoTimer);
+    if (this.undoEl) this.undoEl.hidden = false;
+    this.undoTimer = setTimeout(() => this.hideUndo(), 8000);
+
     this.textarea.value = "";
+    this.dirty = true;
     this.updateFromInput();
     this.focusEditor();
     this.setStatus("Cleared");
+    void this.flush();
+  }
+
+  hideUndo() {
+    this.undoClear = null;
+    clearTimeout(this.undoTimer);
+    this.undoTimer = null;
+    if (this.undoEl) this.undoEl.hidden = true;
+  }
+
+  undoClearAction() {
+    if (this.undoClear == null) return;
+    const content = this.undoClear;
+    this.hideUndo();
+    this.textarea.value = content;
+    this.dirty = true;
+    this.updateFromInput();
+    this.setStatus("Restored");
+    this.scheduleSave();
+    this.focusEditor();
   }
 
   handlePanelKey(event) {
@@ -693,6 +1002,14 @@ export class NotesPanel {
   destroy() {
     clearTimeout(this.opacityTimer);
     clearTimeout(this.geometryTimer);
+    clearTimeout(this.saveTimer);
+    clearTimeout(this.maxWaitTimer);
+    clearTimeout(this.undoTimer);
+    try {
+      api.storage.onChanged.removeListener(this.onStorageChanged);
+    } catch {
+      // The extension context may already be invalidated.
+    }
     this.abort.abort();
     this.host?.remove();
     this.host = null;
@@ -707,6 +1024,7 @@ function applyTextareaStyles(textarea, fontSize) {
   const styles = {
     position: "absolute",
     inset: "0",
+    "box-sizing": "border-box",
     width: "100%",
     height: "100%",
     margin: "0",

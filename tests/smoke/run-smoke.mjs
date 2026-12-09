@@ -156,8 +156,12 @@ for (const [name, channel] of [
     }
 
     // Drag the panel, wait for the settings write, then reload and verify the
-    // geometry and open state were restored from extension storage.
+    // geometry, open state and per-video draft were restored from storage.
     let geometryRestored = null;
+    let draftRestored = false;
+    let conflictWorked = false;
+    let clearUndoWorked = false;
+    let draftRestoredAfterUndo = false;
     const beforeDrag = await host.boundingBox();
     if (beforeDrag) {
       await page.mouse.move(beforeDrag.x + 60, beforeDrag.y + 22);
@@ -186,11 +190,141 @@ for (const [name, channel] of [
             .locator("lecture-notes-host")
             .getAttribute("data-mode")) === "open",
       );
-      if (!geometryRestored) failed = true;
+      draftRestored = await page
+        .waitForFunction(
+          () =>
+            document.querySelector("lecture-notes-host textarea")?.value ===
+            "a b",
+          null,
+          { timeout: 3_000 },
+        )
+        .then(() => true)
+        .catch(() => false);
+      if (!geometryRestored || !draftRestored) failed = true;
       console.log(
         `  geometry persisted: ${geometryRestored ? "ok" : "FAIL"} (${afterDrag?.x},${afterDrag?.y} → ${afterReload?.x},${afterReload?.y})`,
       );
+      console.log(`  draft restored: ${draftRestored ? "ok" : "FAIL"}`);
     }
+
+    // Simulate another tab writing the same note while this tab has unsaved
+    // edits. The panel must preserve the local text and show the conflict bar
+    // instead of silently overwriting either version.
+    if (draftRestored && worker) {
+      const key = "ytn:v1:note:abcdefghijk";
+      const externalNote = {
+        videoId: "abcdefghijk",
+        title: "Fake Lecture",
+        channel: "",
+        url: watchUrl,
+        content: "remote",
+        createdAt: Date.now() - 1_000,
+        updatedAt: Date.now(),
+        lastExportedAt: null,
+        lastExportedHash: null,
+      };
+
+      await host.evaluate((node) => {
+        const textarea = node.querySelector("textarea");
+        textarea.value = "a b local";
+        textarea.dispatchEvent(new Event("input", { bubbles: true }));
+        textarea.focus();
+      });
+      await worker.evaluate(
+        async ({ noteKey, note }) => {
+          await chrome.storage.local.set({ [noteKey]: note });
+        },
+        { noteKey: key, note: externalNote },
+      );
+
+      const conflictVisible = await page
+        .waitForFunction(
+          () => {
+            const host = document.querySelector("lecture-notes-host");
+            const bar = host?.shadowRoot?.querySelector(".ytn-conflict");
+            return Boolean(bar && !bar.hidden);
+          },
+          null,
+          { timeout: 3_000 },
+        )
+        .then(() => true)
+        .catch(() => false);
+      const localValue = await host.evaluate(
+        (node) => node.querySelector("textarea")?.value ?? null,
+      );
+      await page
+        .locator(
+          'lecture-notes-host .ytn-conflict .ytn-mini-button[data-action="reload"]',
+        )
+        .click();
+      const synced = await page
+        .waitForFunction(
+          () =>
+            document.querySelector("lecture-notes-host textarea")?.value ===
+            "remote",
+          null,
+          { timeout: 3_000 },
+        )
+        .then(() => true)
+        .catch(() => false);
+      const conflictHidden = await page
+        .locator("lecture-notes-host .ytn-conflict")
+        .isVisible()
+        .then((visible) => !visible)
+        .catch(() => false);
+      conflictWorked =
+        conflictVisible && localValue === "a b local" && synced && conflictHidden;
+      console.log(
+        `  multi-tab conflict: ${conflictWorked ? "ok" : "FAIL"} (visible=${conflictVisible}, local=${JSON.stringify(localValue)}, reloaded=${synced})`,
+      );
+    }
+    if (!conflictWorked) failed = true;
+
+    // Clear and undo, then confirm the restored draft survives another reload.
+    page.once("dialog", (dialog) => dialog.accept());
+    await page
+      .locator('lecture-notes-host .ytn-button[data-action="clear"]')
+      .click();
+    await page.waitForTimeout(600);
+    const clearedValue = await host.evaluate(
+      (node) => node.querySelector("textarea")?.value ?? null,
+    );
+    const undoVisible = await page
+      .locator("lecture-notes-host .ytn-undo")
+      .isVisible()
+      .catch(() => false);
+    await page.locator("lecture-notes-host .ytn-undo").click();
+    await page.waitForTimeout(800);
+    const restoredValue = await host.evaluate(
+      (node) => node.querySelector("textarea")?.value ?? null,
+    );
+    clearUndoWorked =
+      clearedValue === "" && undoVisible && restoredValue === "remote";
+    if (!clearUndoWorked) failed = true;
+
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.waitForSelector("lecture-notes-host", {
+      state: "attached",
+      timeout: 10_000,
+    });
+    draftRestoredAfterUndo = await page
+      .waitForFunction(
+        () =>
+          document.querySelector("lecture-notes-host textarea")?.value ===
+          "remote",
+        null,
+        { timeout: 3_000 },
+      )
+      .then(() => true)
+      .catch(() => false);
+    if (!draftRestoredAfterUndo) failed = true;
+    console.log(
+      `  clear/undo: ${clearUndoWorked ? "ok" : "FAIL"} (clear=${JSON.stringify(
+        clearedValue,
+      )}, undoVisible=${undoVisible}); restored after reload: ${
+        draftRestoredAfterUndo ? "ok" : "FAIL"
+      }`,
+    );
 
     await page.goto(homeUrl, { waitUntil: "domcontentloaded" });
     await page.waitForTimeout(500);
@@ -209,6 +343,10 @@ for (const [name, channel] of [
       launcherReopened &&
       (toggleWorked === null || toggleWorked) &&
       (geometryRestored === null || geometryRestored) &&
+      draftRestored &&
+      conflictWorked &&
+      clearUndoWorked &&
+      draftRestoredAfterUndo &&
       !visibleOnHome;
     if (!pass) failed = true;
 
@@ -222,6 +360,11 @@ for (const [name, channel] of [
       panelHiddenWhenClosed,
       launcherReopened,
       backgroundToggle: toggleWorked,
+      geometryRestored,
+      draftRestored,
+      conflictWorked,
+      clearUndoWorked,
+      draftRestoredAfterUndo,
       visibleOnHome,
       pass,
     });
@@ -232,7 +375,13 @@ for (const [name, channel] of [
         closedMode && panelHiddenWhenClosed ? "ok" : "FAIL"
       } launcher=${launcherReopened ? "ok" : "FAIL"} toggle=${
         toggleWorked === null ? "n/a" : toggleWorked ? "ok" : "FAIL"
-      } home=${visibleOnHome ? "VISIBLE (bad)" : "hidden"}`,
+      } draft=${draftRestored ? "ok" : "FAIL"} conflict=${
+        conflictWorked ? "ok" : "FAIL"
+      } clearUndo=${clearUndoWorked ? "ok" : "FAIL"} draft2=${
+        draftRestoredAfterUndo ? "ok" : "FAIL"
+      } home=${
+        visibleOnHome ? "VISIBLE (bad)" : "hidden"
+      }`,
     );
   } catch (error) {
     failed = true;

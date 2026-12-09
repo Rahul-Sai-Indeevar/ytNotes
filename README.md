@@ -1,8 +1,8 @@
 # Lecture Notes for YouTube
 
-A cross-browser extension that puts a translucent, resizable notes panel directly on YouTube lecture pages. Notes will be saved per video as a draft, can be exported as a file, and typing in the panel does not trigger YouTube's Space/K/J/L/arrow-key shortcuts.
+A cross-browser extension that puts a translucent, resizable notes panel directly on YouTube lecture pages. Notes autosave per video as a draft, can be exported as a file, and typing in the panel does not trigger YouTube's Space/K/J/L/arrow-key shortcuts.
 
-> **Status: Phase 1 complete (v0.2.0).** The real panel shell is working: shadow-DOM chrome, a slotted light-DOM textarea, drag, resize, minimize, close/launcher, opacity, persisted geometry, and the spike-validated keyboard firewall. Per-video autosave, polished export and fullscreen handling are the next phases.
+> **Status: Phase 2 complete (v0.3.0).** The panel shell, keyboard firewall, per-video draft autosave, draft restore, clear-and-undo, conflict detection across tabs, quota/error status and geometry persistence are working. Polished export, fullscreen handling and the notes library are the next phases.
 
 > Not affiliated with, endorsed by, or sponsored by YouTube or Google.
 
@@ -63,11 +63,11 @@ A cross-browser extension that puts a translucent, resizable notes panel directl
 |---|---|---|
 | 0 | Keyboard spike, repo scaffold, build, manifests, icons, smoke test | **Complete** |
 | 1 | Real panel UI: shadow DOM, light-DOM textarea, drag, resize, minimize, translucency | **Complete** |
-| 2 | Per-video storage, autosave, draft restore, save queue, quota handling | Not started |
+| 2 | Per-video storage, autosave, draft restore, save queue, quota handling | **Complete** |
 | 3 | Keyboard/mouse firewall on real YouTube | Firewall built; live matrix pending |
-| 4 | Markdown/TXT export, clipboard, clear/undo, close dialog | Not started |
-| 5 | SPA navigation, fullscreen, ads/live/playlist hardening | Not started |
-| 6 | Background action/command, options page, notes library, import/export | Not started |
+| 4 | Markdown/TXT export, clipboard, clear/undo, close dialog | Interim TXT/undo done; export/close dialog pending |
+| 5 | SPA navigation, fullscreen, ads/live/playlist hardening | SPA/draft switching done; fullscreen and edge cases pending |
+| 6 | Background action/command, options page, notes library, import/export | Toolbar/commands done; library/import pending |
 | 7 | Cross-browser QA, packaging, store assets | Not started |
 | 8 | Optional AI polish + LaTeX preview | Not started |
 | 9 | Documentation, privacy policy, release | Not started |
@@ -90,8 +90,19 @@ A cross-browser extension that puts a translucent, resizable notes panel directl
 - Translucent background with a blur fallback and an opacity slider.
 - Geometry, open/minimized state and opacity persisted in `storage.local`.
 - Keyboard firewall integrated at `document_start`; pointer/click isolation on the panel host.
-- Basic TXT download and clear are interim implementations; Phase 4 upgrades them to metadata-rich Markdown/TXT, clipboard copy, custom dialogs and undo.
+- Basic TXT download and native clear confirmation are interim implementations; Phase 4 upgrades them to metadata-rich Markdown/TXT, clipboard copy and a custom close/clear dialog.
 - Automated smoke coverage for typing isolation, minimize, close/reopen, background toggle, geometry persistence across reload, and hiding off watch pages.
+
+### Phase 2 deliverables
+
+- Per-video note keys (`ytn:v1:note:<videoId>`) with timestamps, title, URL and export metadata.
+- Debounced autosave (500 ms, 2 s maximum wait) through a single-writer queue.
+- Draft restore when a watch page opens or the SPA switches videos.
+- Flush on SPA navigation, close, `visibilitychange → hidden` and `pagehide`.
+- Empty drafts remove the storage key; a clear-and-undo button restores accidental clears for 8 seconds.
+- Multi-tab conflict detection: an external write while this tab is dirty pauses autosave and shows **Reload** / **Keep mine** instead of silently overwriting.
+- Quota and invalidated-context failures keep the text in memory and surface a download warning in the status line; the toolbar download remains available.
+- Unit tests for note normalization, keys and storage CRUD; smoke coverage for reload restore, conflict reload and clear/undo.
 
 ---
 
@@ -162,6 +173,7 @@ Recent branded Chrome builds block `--load-extension` when the browser is starte
 │  │  └─ options.js
 │  ├─ shared/
 │  │  ├─ browser.js      # cross-browser API wrapper
+│  │  ├─ notes.js        # per-video note schema and storage CRUD
 │  │  └─ storage.js      # settings schema, normalization, write queue
 │  └─ assets/icons/      # generated 16/32/48/128 PNGs
 ├─ tests/
@@ -184,8 +196,9 @@ Recent branded Chrome builds block `--load-extension` when the browser is starte
 
 1. **Content script** (`content.js`)
    - Runs at `document_start` so the keyboard firewall is registered before YouTube's own scripts.
-   - Owns the panel host, shadow root, slotted editor, drag/resize/minimize behavior, SPA refresh and—in the next phase—autosave.
+   - Owns the panel host, shadow root, slotted editor, drag/resize/minimize behavior, SPA refresh and per-video autosave.
    - Installs pointer/click isolation so panel interactions do not reach YouTube's player.
+   - Detects external writes to the current note and pauses autosave behind a conflict bar.
 2. **Background** (`background.js`)
    - Chrome: MV3 service worker.
    - Firefox: MV3 event page.
@@ -193,7 +206,7 @@ Recent branded Chrome builds block `--load-extension` when the browser is starte
 3. **Options/library page**
    - Settings, per-video notes list, search, export/import and storage usage.
 4. **Extension storage** (`storage.local`)
-   - Panel settings now; per-video drafts from Phase 2. Not visible to YouTube page scripts.
+   - Panel settings and per-video drafts. Not visible to YouTube page scripts.
 
 ### Panel DOM shape
 
@@ -240,15 +253,16 @@ The textarea deliberately stays in the **light DOM**. It is rendered through a s
 
 Notes are keyed by the 11-character YouTube video ID. The same lecture opened from a playlist, a timestamp link or a different session resolves to the same draft.
 
-### Save pipeline (planned, Phase 2)
+### Save pipeline (implemented in Phase 2)
 
 - Input is debounced by ~500 ms with a maximum wait of ~2 s during continuous typing.
 - A single-writer queue guarantees an older `storage.set` cannot finish after a newer one.
 - Drafts are flushed on SPA navigation, `visibilitychange → hidden`, `pagehide`, clear and close.
-- Empty content removes the note key (clear really clears), while an in-memory undo buffer covers accidental clears.
-- Quota failures show a persistent warning with an immediate export option; text is never dropped from memory.
+- Empty content removes the note key (`clear` really clears), while an 8-second undo button restores accidental clears.
+- Quota and invalidated-context failures keep the text in memory and change the footer status to a download warning; the toolbar download remains available.
+- `storage.onChanged` watches the current video key. If another tab writes while this tab is dirty, autosave pauses and a conflict bar offers **Reload** or **Keep mine**.
 
-The current Phase 1 build persists only panel settings. Text survives closing/reopening the panel within the same page, but a page reload does not restore it yet.
+Title and URL are captured with each draft. The notes library, search and batch export are Phase 6.
 
 ---
 
@@ -480,18 +494,20 @@ Estimates assume one developer and include manual QA time.
 
 **Verification:** automated smoke passes in Chromium (Chrome for Testing) and Edge. It checks typing isolation, minimize, close/reopen, background toggle, geometry restoration after reload, and hiding on non-watch pages. Branded Chrome and Firefox remain in the manual QA matrix.
 
-### Phase 2 — Notes persistence (1 day)
+### Phase 2 — Notes persistence (1 day) — complete
 
-- [ ] Storage keys, defaults, schema version and migration hook.
-- [ ] Load the draft for the current video ID.
-- [ ] Debounced autosave with max-wait and single-writer queue.
-- [ ] Flush on navigation, visibility change, pagehide and close.
-- [ ] Word/character count and save-status indicator.
-- [ ] Remove empty notes; keep an undo buffer.
-- [ ] Quota errors and invalidated-context handling.
-- [ ] `storage.onChanged` multi-tab conflict handling.
+- [x] Storage keys, defaults, schema version and migration hook.
+- [x] Load the draft for the current video ID.
+- [x] Debounced autosave with max-wait and single-writer queue.
+- [x] Flush on navigation, visibility change, pagehide and close.
+- [x] Word/character count and save-status indicator.
+- [x] Remove empty notes; keep an undo buffer.
+- [x] Quota errors and invalidated-context handling.
+- [x] `storage.onChanged` multi-tab conflict handling.
 
 **Acceptance:** type → reload → notes restored; browser restart → notes restored; two videos never share a draft; rapid typing cannot produce out-of-order writes; a huge paste produces a warning without losing text.
+
+**Verification:** smoke proves type → reload → restore, external-write conflict detection with Reload/Keep mine, and clear/undo/reload in Chromium and Edge. Unit tests cover note CRUD and settings write ordering. Browser-restart persistence and a near-quota paste remain in the manual QA matrix.
 
 ### Phase 3 — Keyboard and mouse isolation on real YouTube (0.5–1 day)
 
@@ -575,7 +591,7 @@ Estimates assume one developer and include manual QA time.
 ```powershell
 npm run spike   # keyboard isolation in Chrome, Edge, Playwright Firefox
 npm run smoke   # built extension + panel behavior (Chromium, Edge)
-npm test        # manifest and settings-normalization unit tests
+npm test        # manifest, settings, note CRUD and write-ordering unit tests
 ```
 
 - The spike asserts typing, caret movement, undo, Backspace, Enter and zero page-level key events for the chosen design.
@@ -584,9 +600,11 @@ npm test        # manifest and settings-normalization unit tests
   - typing works in the real panel while the fake page's global key listener sees **zero** keydowns;
   - minimize and restore;
   - close hides the panel, the launcher reopens it, and background toggle works;
-  - a header drag survives a page reload (settings storage);
+  - a header drag and the per-video draft survive a page reload (settings + notes storage);
+  - a simulated external write triggers the conflict bar, and **Reload** applies the other version;
+  - clear empties the editor, **Undo** restores it, and the restored draft survives another reload;
   - the host is hidden on the YouTube home page.
-- Unit tests currently cover manifest invariants and settings normalization. Later phases add video-ID parsing, filename sanitization, Markdown export, hashing and import validation.
+- Unit tests cover manifest invariants, settings normalization/write ordering, note keys, note normalization and note CRUD. Later phases add video-ID parsing, filename sanitization, Markdown export, hashing and import validation.
 
 ### Manual real-YouTube matrix
 
@@ -638,11 +656,12 @@ Key compatibility choices:
 
 ## Limitations and non-goals
 
-### Current Phase 1 build
+### Current Phase 2 build
 
-- Notes are **not autosaved yet**. Text survives minimize/close/reopen within the same page, but a page reload loses it. Phase 2 adds per-video drafts.
+- Drafts autosave per video and restore after reload. Browser-restart persistence and near-quota pastes still need manual QA.
 - The download button writes a basic `.txt` file. Metadata-rich Markdown/TXT, clipboard copy and the export prompt arrive in Phase 4.
-- Clear uses the browser's native confirm and has no undo toast yet.
+- Clear uses the browser's native confirm; the **Undo** button restores the cleared text for 8 seconds. Phase 4 replaces the confirm with a custom dialog.
+- Multi-tab conflict detection is implemented, but if a navigation or page close happens while the conflict bar is open, the local unsaved version may be dropped. Phase 5 polishes conflict/navigation edge cases.
 - Fullscreen host migration is not implemented; the panel may be hidden or clipped in fullscreen until Phase 5.
 - The live YouTube keyboard matrix has not been run yet; the firewall is proven against the simulation and smoke fixture.
 
@@ -666,10 +685,10 @@ Key compatibility choices:
 | Panel is visible but dead after an update | Refresh the YouTube tab; the old content-script context was invalidated |
 | Toolbar button does nothing | On non-YouTube pages it opens the options/library page; on YouTube check that the content script loaded |
 | Shortcuts still affect the video while typing | Record browser/version and the exact key, then rerun `npm run spike`; Phase 3 will validate against live YouTube |
-| Notes disappear after reload | Expected in the Phase 1 build; per-video autosave is Phase 2. Use the download button for a temporary copy |
+| Draft not restored after reload | Confirm the same video ID, that storage is not full, and that the extension was not reloaded mid-session; use the download button before refreshing if the status warns |
 | Download produces a `.txt` file | Expected; Phase 4 adds Markdown, metadata and clipboard options |
 | Panel is clipped in fullscreen | Fullscreen host migration is Phase 5; use the normal player for now |
-| Notes missing after closing | Drafts are per video; check the same video ID, and inspect extension storage from the options page (Phase 2 onward) |
+| Notes missing after closing | Drafts are per video; check the same video ID. The notes library is Phase 6; until then inspect `storage.local` from the extension service worker's DevTools |
 | Firefox add-on disappears | Temporary add-ons are removed on restart; load again or install a signed build |
 
 ---

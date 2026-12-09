@@ -27,6 +27,10 @@ function init() {
     document.addEventListener("yt-page-data-updated", () => scheduleRefresh(120));
     window.addEventListener("popstate", () => scheduleRefresh());
     window.addEventListener("hashchange", () => scheduleRefresh());
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden") void panel?.flush();
+    });
+    window.addEventListener("pagehide", () => void panel?.flush());
 
     setInterval(() => {
       if (location.href !== lastHref) {
@@ -67,6 +71,7 @@ function scheduleRefresh(delay = 0) {
 async function refresh() {
   const info = getVideoInfo();
   if (!info) {
+    void panel?.flush();
     panel?.setVisible(false);
     return;
   }
@@ -77,18 +82,17 @@ async function refresh() {
   // The URL may have changed while the panel was being created.
   const latest = getVideoInfo();
   if (!latest) {
+    void panel.flush();
     panel.setVisible(false);
     return;
   }
 
   panel.setVisible(true);
   if (currentVideoId !== latest.id) {
-    currentVideoId = latest.id;
     titleAttempts = 0;
-    panel.setVideo(latest);
-  } else if (latest.title && panel.videoTitle !== latest.title) {
-    panel.setVideo({ id: latest.id, title: latest.title });
   }
+  currentVideoId = latest.id;
+  await panel.setVideo(latest);
 
   if (!latest.title && titleAttempts < 6) {
     titleAttempts += 1;
@@ -123,10 +127,8 @@ async function handleToggle() {
   const created = await ensurePanel();
   if (!created) return;
   panel.setVisible(true);
-  if (currentVideoId !== info.id) {
-    currentVideoId = info.id;
-    panel.setVideo(info);
-  }
+  currentVideoId = info.id;
+  await panel.setVideo(info);
   panel.toggle();
 }
 
