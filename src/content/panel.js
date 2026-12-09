@@ -1,5 +1,6 @@
 import panelCss from "./panel.css";
 import { api, isExtensionContextValid } from "../shared/browser.js";
+import { buildExport, hashContent } from "../shared/export.js";
 import { deleteNote, loadNote, noteKey, saveNote } from "../shared/notes.js";
 import {
   HEADER_HEIGHT,
@@ -15,6 +16,10 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 const ICON_PATHS = {
   minimize: ["M5 12h14"],
   save: ["M12 3v12", "m7 10 5 5 5-5", "M5 21h14"],
+  copy: [
+    "M9 9h11v11H9z",
+    "M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1",
+  ],
   clear: [
     "M3 6h18",
     "M8 6V4h8v2",
@@ -53,6 +58,10 @@ export class NotesPanel {
     this.undoTimer = null;
     this.conflict = null;
     this.conflictActive = false;
+    this.exportedHash = "";
+    this.dialogEl = null;
+    this.dialogResolver = null;
+    this.dialogReturnFocus = null;
     this.onStorageChanged = (changes, areaName) =>
       this.handleStorageChanged(changes, areaName);
   }
@@ -111,15 +120,18 @@ export class NotesPanel {
     minimize.addEventListener("click", () => this.toggleMinimize());
 
     const save = makeButton("save", "Download notes", "save");
-    save.addEventListener("click", () => this.save());
+    save.addEventListener("click", () => void this.save());
+
+    const copy = makeButton("copy", "Copy notes", "copy");
+    copy.addEventListener("click", () => void this.copy());
 
     const clear = makeButton("clear", "Clear notes", "clear");
-    clear.addEventListener("click", () => this.clear());
+    clear.addEventListener("click", () => void this.requestClear());
 
     const close = makeButton("close", "Close notes panel", "close");
-    close.addEventListener("click", () => this.close());
+    close.addEventListener("click", () => void this.requestClose());
 
-    actions.append(minimize, save, clear, close);
+    actions.append(minimize, save, copy, clear, close);
     header.append(grip, title, actions);
 
     const editor = el("div", { class: "ytn-editor" });
@@ -209,7 +221,33 @@ export class NotesPanel {
     this.launcher = launcher;
     launcher.addEventListener("click", () => this.open({ focus: true }));
 
-    shadow.append(style, panel, launcher);
+    const dialogBackdrop = el("div", {
+      class: "ytn-dialog-backdrop",
+      hidden: true,
+    });
+    const dialog = el("div", {
+      class: "ytn-dialog",
+      role: "dialog",
+      "aria-modal": "true",
+      "aria-labelledby": "ytn-dialog-title",
+    });
+    const dialogTitle = el("h2", {
+      class: "ytn-dialog-title",
+      id: "ytn-dialog-title",
+    });
+    const dialogMessage = el("p", { class: "ytn-dialog-message" });
+    const dialogActions = el("div", { class: "ytn-dialog-actions" });
+    dialog.append(dialogTitle, dialogMessage, dialogActions);
+    dialogBackdrop.append(dialog);
+    dialogBackdrop.addEventListener("click", (event) => {
+      if (event.target === dialogBackdrop) this.resolveDialog("cancel");
+    });
+    this.dialogEl = dialogBackdrop;
+    this.dialogTitleEl = dialogTitle;
+    this.dialogMessageEl = dialogMessage;
+    this.dialogActionsEl = dialogActions;
+
+    shadow.append(style, panel, launcher, dialogBackdrop);
 
     const textarea = document.createElement("textarea");
     textarea.className = "ytn-textarea";
@@ -585,6 +623,7 @@ export class NotesPanel {
     this.videoUrl = url || location.href;
     this.note = null;
     this.lastSavedContent = "";
+    this.exportedHash = "";
     this.dirty = false;
     this.hideConflict();
     this.hideUndo();
@@ -600,6 +639,7 @@ export class NotesPanel {
       if (token !== this.loadToken || this.videoId !== id) return;
       if (note) {
         this.note = note;
+        this.exportedHash = note.lastExportedHash || "";
         this.textarea.value = note.content;
         this.lastSavedContent = note.content;
         this.dirty = false;
@@ -753,8 +793,9 @@ export class NotesPanel {
     }
 
     if (this.textarea && newContent === this.textarea.value) {
-      if (newValue) this.note = newValue;
+      this.note = newValue ?? null;
       this.lastSavedContent = newContent;
+      this.exportedHash = newValue?.lastExportedHash || "";
       return;
     }
 
@@ -798,6 +839,7 @@ export class NotesPanel {
 
   applyExternalNote(note) {
     this.note = note ?? null;
+    this.exportedHash = note?.lastExportedHash || "";
     this.lastSavedContent = note?.content ?? "";
     if (this.textarea) {
       this.textarea.value = note?.content ?? "";
@@ -811,6 +853,7 @@ export class NotesPanel {
 
   setVisible(visible) {
     if (this.visible === visible) return;
+    if (!visible && this.isDialogOpen()) this.resolveDialog("cancel");
     this.visible = visible;
     this.applyHostStyles();
   }
@@ -831,7 +874,38 @@ export class NotesPanel {
     }
   }
 
+  async requestClose() {
+    if (!this.needsExportPrompt()) {
+      this.close();
+      return;
+    }
+    const action = await this.showDialog({
+      title: "Close notes?",
+      message:
+        "Your draft is saved locally. Download a copy before closing the panel?",
+      actions: [
+        { id: "download", label: "Download & close", primary: true },
+        { id: "close", label: "Close without downloading" },
+        { id: "cancel", label: "Cancel", cancel: true },
+      ],
+    });
+    if (action === "download") {
+      const saved = await this.save();
+      if (saved) this.close();
+    } else if (action === "close") {
+      this.close();
+    }
+  }
+
+  needsExportPrompt() {
+    const content = this.textarea?.value ?? "";
+    if (!content.trim()) return false;
+    const exported = this.note?.lastExportedHash || this.exportedHash || "";
+    return hashContent(content) !== exported;
+  }
+
   close() {
+    if (this.isDialogOpen()) this.resolveDialog("cancel");
     void this.flush();
     this.settings.open = false;
     this.blurEditor();
@@ -858,6 +932,62 @@ export class NotesPanel {
     this.persist({ minimized: this.settings.minimized });
   }
 
+  isDialogOpen() {
+    return Boolean(this.dialogResolver);
+  }
+
+  showDialog({ title, message, actions }) {
+    if (this.dialogResolver) this.resolveDialog("cancel");
+    if (!this.dialogEl) return Promise.resolve("cancel");
+
+    this.dialogReturnFocus = this.shadow?.activeElement ?? document.activeElement;
+    this.dialogTitleEl.textContent = title;
+    this.dialogMessageEl.textContent = message;
+    this.dialogActionsEl.replaceChildren();
+
+    for (const action of actions) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "ytn-dialog-button";
+      button.dataset.action = action.id;
+      if (action.primary) button.classList.add("is-primary");
+      if (action.danger) button.classList.add("is-danger");
+      if (action.cancel) button.classList.add("is-cancel");
+      button.textContent = action.label;
+      button.addEventListener("click", () => this.resolveDialog(action.id));
+      this.dialogActionsEl.append(button);
+    }
+
+    this.dialogEl.hidden = false;
+    const primary =
+      this.dialogActionsEl.querySelector(".is-primary") ??
+      this.dialogActionsEl.querySelector("button");
+    requestAnimationFrame(() => primary?.focus({ preventScroll: true }));
+
+    return new Promise((resolve) => {
+      this.dialogResolver = resolve;
+    });
+  }
+
+  resolveDialog(action) {
+    if (!this.dialogResolver) return;
+    const resolve = this.dialogResolver;
+    this.dialogResolver = null;
+    this.dialogEl.hidden = true;
+    this.dialogActionsEl.replaceChildren();
+    resolve(action);
+
+    const returnFocus = this.dialogReturnFocus;
+    this.dialogReturnFocus = null;
+    requestAnimationFrame(() => {
+      if (returnFocus instanceof HTMLElement && returnFocus.isConnected) {
+        returnFocus.focus({ preventScroll: true });
+      } else if (this.settings.open && !this.settings.minimized) {
+        this.focusEditor();
+      }
+    });
+  }
+
   focusEditor() {
     this.textarea?.focus({ preventScroll: true });
   }
@@ -870,35 +1000,156 @@ export class NotesPanel {
     }
   }
 
-  save() {
+  async save() {
     const text = this.textarea?.value ?? "";
     if (!text.trim()) {
       this.setStatus("Nothing to download");
-      return;
+      return false;
     }
 
-    const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+    await this.flush();
+    const exportedAt = Date.now();
+    const exported = buildExport(
+      {
+        videoId: this.videoId,
+        title: this.videoTitle || this.note?.title || "",
+        channel: this.note?.channel || "",
+        url: this.videoUrl || this.note?.url || location.href,
+        content: text,
+      },
+      this.settings.saveFormat || "md",
+      exportedAt,
+    );
+    this.download(exported);
+    await this.markExported(text, exportedAt);
+    this.setStatus(`Downloaded ${exported.extension.toUpperCase()}`);
+    setTimeout(
+      () => this.setStatus(this.dirty ? "Unsaved changes" : "Saved locally"),
+      2500,
+    );
+    return true;
+  }
+
+  async copy() {
+    const text = this.textarea?.value ?? "";
+    if (!text.trim()) {
+      this.setStatus("Nothing to copy");
+      return false;
+    }
+
+    await this.flush();
+    const exported = buildExport(
+      {
+        videoId: this.videoId,
+        title: this.videoTitle || this.note?.title || "",
+        channel: this.note?.channel || "",
+        url: this.videoUrl || this.note?.url || location.href,
+        content: text,
+      },
+      "md",
+      Date.now(),
+    );
+
+    let copied = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(exported.content);
+        copied = true;
+      }
+    } catch {
+      // Fall through to the selection-based copy path.
+    }
+    if (!copied) copied = this.copyFallback(exported.content);
+
+    if (!copied) {
+      this.setStatus("Could not copy");
+      return false;
+    }
+
+    await this.markExported(text, Date.now());
+    this.setStatus("Copied to clipboard");
+    setTimeout(
+      () => this.setStatus(this.dirty ? "Unsaved changes" : "Saved locally"),
+      2500,
+    );
+    return true;
+  }
+
+  copyFallback(text) {
+    const helper = document.createElement("textarea");
+    helper.value = text;
+    helper.setAttribute("readonly", "");
+    helper.style.cssText =
+      "position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0;";
+    (document.body ?? document.documentElement).appendChild(helper);
+    helper.select();
+    let copied = false;
+    try {
+      copied = document.execCommand("copy");
+    } catch {
+      copied = false;
+    }
+    helper.remove();
+    this.focusEditor();
+    return copied;
+  }
+
+  download(exported) {
+    const blob = new Blob([exported.content], {
+      type: `${exported.mime};charset=utf-8`,
+    });
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
     anchor.href = url;
-    anchor.download = `YouTube notes - ${this.videoId ?? "video"}.txt`;
+    anchor.download = exported.filename;
     anchor.style.display = "none";
     (document.body ?? document.documentElement).appendChild(anchor);
     anchor.click();
     anchor.remove();
     setTimeout(() => URL.revokeObjectURL(url), 30_000);
-
-    this.setStatus("Downloaded a copy");
-    setTimeout(
-      () => this.setStatus(this.dirty ? "Unsaved changes" : "Saved locally"),
-      2500,
-    );
   }
 
-  clear() {
+  async markExported(content, exportedAt) {
+    const hash = hashContent(content);
+    this.exportedHash = hash;
+    if (!this.note) return;
+
+    this.note = {
+      ...this.note,
+      lastExportedAt: exportedAt,
+      lastExportedHash: hash,
+    };
+    const note = this.note;
+    this.writeChain = this.writeChain
+      .then(async () => {
+        if (!isExtensionContextValid()) {
+          throw new Error("Extension context invalidated");
+        }
+        await saveNote(note);
+      })
+      .catch((error) => {
+        console.warn("[Lecture Notes] Could not save export metadata", error);
+      });
+    await this.writeChain;
+  }
+
+  async requestClear() {
+    if (!this.textarea?.value) return;
+    const action = await this.showDialog({
+      title: "Clear notes?",
+      message:
+        "This removes the saved draft for this video. You can undo for 8 seconds.",
+      actions: [
+        { id: "clear", label: "Clear notes", primary: true, danger: true },
+        { id: "cancel", label: "Cancel", cancel: true },
+      ],
+    });
+    if (action === "clear") this.performClear();
+  }
+
+  performClear() {
     const value = this.textarea?.value ?? "";
     if (!value) return;
-    if (!window.confirm("Clear all notes for this video?")) return;
 
     this.undoClear = value;
     clearTimeout(this.undoTimer);
@@ -938,13 +1189,17 @@ export class NotesPanel {
 
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
       event.preventDefault();
-      this.save();
+      if (!this.isDialogOpen()) void this.save();
       return true;
     }
 
     if (event.key === "Escape") {
       event.preventDefault();
-      this.blurEditor();
+      if (this.isDialogOpen()) {
+        this.resolveDialog("cancel");
+      } else {
+        this.blurEditor();
+      }
       return true;
     }
 

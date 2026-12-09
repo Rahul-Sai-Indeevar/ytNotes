@@ -2,7 +2,7 @@
 
 A cross-browser extension that puts a translucent, resizable notes panel directly on YouTube lecture pages. Notes autosave per video as a draft, can be exported as a file, and typing in the panel does not trigger YouTube's Space/K/J/L/arrow-key shortcuts.
 
-> **Status: Phase 2 complete (v0.3.0).** The panel shell, keyboard firewall, per-video draft autosave, draft restore, clear-and-undo, conflict detection across tabs, quota/error status and geometry persistence are working. Polished export, fullscreen handling and the notes library are the next phases.
+> **Status: Phase 4 complete (v0.4.0).** The panel shell, keyboard firewall, per-video draft autosave, draft restore, conflict detection, Markdown/TXT export, clipboard copy, clear-and-undo, custom close/clear dialogs and export-aware close prompting are working. Fullscreen handling, the notes library and cross-browser QA are the next phases.
 
 > Not affiliated with, endorsed by, or sponsored by YouTube or Google.
 
@@ -65,7 +65,7 @@ A cross-browser extension that puts a translucent, resizable notes panel directl
 | 1 | Real panel UI: shadow DOM, light-DOM textarea, drag, resize, minimize, translucency | **Complete** |
 | 2 | Per-video storage, autosave, draft restore, save queue, quota handling | **Complete** |
 | 3 | Keyboard/mouse firewall on real YouTube | Firewall built; live matrix pending |
-| 4 | Markdown/TXT export, clipboard, clear/undo, close dialog | Interim TXT/undo done; export/close dialog pending |
+| 4 | Markdown/TXT export, clipboard, clear/undo, close dialog | **Complete** |
 | 5 | SPA navigation, fullscreen, ads/live/playlist hardening | SPA/draft switching done; fullscreen and edge cases pending |
 | 6 | Background action/command, options page, notes library, import/export | Toolbar/commands done; library/import pending |
 | 7 | Cross-browser QA, packaging, store assets | Not started |
@@ -90,7 +90,7 @@ A cross-browser extension that puts a translucent, resizable notes panel directl
 - Translucent background with a blur fallback and an opacity slider.
 - Geometry, open/minimized state and opacity persisted in `storage.local`.
 - Keyboard firewall integrated at `document_start`; pointer/click isolation on the panel host.
-- Basic TXT download and native clear confirmation are interim implementations; Phase 4 upgrades them to metadata-rich Markdown/TXT, clipboard copy and a custom close/clear dialog.
+- Phase 4 later upgraded the interim download/clear controls to metadata-rich Markdown/TXT, clipboard copy and custom close/clear dialogs.
 - Automated smoke coverage for typing isolation, minimize, close/reopen, background toggle, geometry persistence across reload, and hiding off watch pages.
 
 ### Phase 2 deliverables
@@ -103,6 +103,16 @@ A cross-browser extension that puts a translucent, resizable notes panel directl
 - Multi-tab conflict detection: an external write while this tab is dirty pauses autosave and shows **Reload** / **Keep mine** instead of silently overwriting.
 - Quota and invalidated-context failures keep the text in memory and surface a download warning in the status line; the toolbar download remains available.
 - Unit tests for note normalization, keys and storage CRUD; smoke coverage for reload restore, conflict reload and clear/undo.
+
+### Phase 4 deliverables
+
+- Markdown (default) and plain-text exports with title, URL, video ID, channel when available, export timestamp and the note body.
+- Cross-platform filename sanitization (invalid characters, trailing dots/spaces, length, Windows reserved names) and a dated filename.
+- Blob download in the content script plus a clipboard-copy button with a selection-based fallback.
+- Custom close dialog: **Download & close**, **Close without downloading**, **Cancel**. The draft is always flushed first.
+- Custom clear dialog with an 8-second **Undo** button.
+- Last-export hash stored on the note; the close prompt appears only when the current text has not already been exported or copied.
+- Smoke coverage for download filename/content, close-prompt suppression after export, custom clear dialog and undo.
 
 ---
 
@@ -173,6 +183,7 @@ Recent branded Chrome builds block `--load-extension` when the browser is starte
 │  │  └─ options.js
 │  ├─ shared/
 │  │  ├─ browser.js      # cross-browser API wrapper
+│  │  ├─ export.js       # Markdown/TXT, filenames, content hash
 │  │  ├─ notes.js        # per-video note schema and storage CRUD
 │  │  └─ storage.js      # settings schema, normalization, write queue
 │  └─ assets/icons/      # generated 16/32/48/128 PNGs
@@ -196,9 +207,10 @@ Recent branded Chrome builds block `--load-extension` when the browser is starte
 
 1. **Content script** (`content.js`)
    - Runs at `document_start` so the keyboard firewall is registered before YouTube's own scripts.
-   - Owns the panel host, shadow root, slotted editor, drag/resize/minimize behavior, SPA refresh and per-video autosave.
+   - Owns the panel host, shadow root, slotted editor, drag/resize/minimize behavior, SPA refresh, per-video autosave and export/download.
    - Installs pointer/click isolation so panel interactions do not reach YouTube's player.
    - Detects external writes to the current note and pauses autosave behind a conflict bar.
+   - Uses one shadow dialog for close/clear confirmation; the keyboard firewall routes Escape to the dialog.
 2. **Background** (`background.js`)
    - Chrome: MV3 service worker.
    - Firefox: MV3 event page.
@@ -261,8 +273,9 @@ Notes are keyed by the 11-character YouTube video ID. The same lecture opened fr
 - Empty content removes the note key (`clear` really clears), while an 8-second undo button restores accidental clears.
 - Quota and invalidated-context failures keep the text in memory and change the footer status to a download warning; the toolbar download remains available.
 - `storage.onChanged` watches the current video key. If another tab writes while this tab is dirty, autosave pauses and a conflict bar offers **Reload** or **Keep mine**.
+- Exports are generated from the editor's current text, not a stale storage value. The note stores `lastExportedAt` and an FNV-1a `lastExportedHash`, so closing without changes after an export or copy does not prompt.
 
-Title and URL are captured with each draft. The notes library, search and batch export are Phase 6.
+Title, URL and channel (when available) are captured with each draft. The notes library, search and batch export are Phase 6.
 
 ---
 
@@ -522,16 +535,18 @@ Estimates assume one developer and include manual QA time.
 
 **Current state:** the firewall is integrated early (Phase 1) and passes the simulated spike plus smoke test, where page-level key events stay at zero. The live YouTube matrix is still required before this phase is considered complete.
 
-### Phase 4 — Save, clear and close (1 day)
+### Phase 4 — Save, clear and close (1 day) — complete
 
-- [ ] Markdown and TXT generation with title, URL and date metadata.
-- [ ] Cross-platform filename sanitization, including Windows reserved names.
-- [ ] Blob download and clipboard copy; fallback path if a browser blocks it.
-- [ ] Clear confirmation and undo toast.
-- [ ] Close dialog with “download and close / close / cancel.”
-- [ ] Track last export hash so the prompt appears only for unexported changes.
+- [x] Markdown and TXT generation with title, URL, video ID, channel and date metadata.
+- [x] Cross-platform filename sanitization, including Windows reserved names.
+- [x] Blob download and clipboard copy; fallback path if a browser blocks it.
+- [x] Clear confirmation and an 8-second undo control.
+- [x] Close dialog with “download and close / close / cancel.”
+- [x] Track last export hash so the prompt appears only for unexported changes.
 
 **Acceptance:** files download and open correctly in all three browsers; clear/undo works; closing never deletes a draft; the prompt logic matches the rules above.
+
+**Verification:** Chromium and Edge smoke download a Markdown file, verify its filename/content, confirm the close prompt disappears after export, and exercise the custom clear/undo path. Unit tests cover Markdown/TXT output, metadata, filename sanitization and hashing. Firefox download/clipboard behavior remains in the manual matrix.
 
 ### Phase 5 — SPA and fullscreen hardening (1 day)
 
@@ -591,7 +606,7 @@ Estimates assume one developer and include manual QA time.
 ```powershell
 npm run spike   # keyboard isolation in Chrome, Edge, Playwright Firefox
 npm run smoke   # built extension + panel behavior (Chromium, Edge)
-npm test        # manifest, settings, note CRUD and write-ordering unit tests
+npm test        # manifest, settings, note CRUD, export and hashing tests
 ```
 
 - The spike asserts typing, caret movement, undo, Backspace, Enter and zero page-level key events for the chosen design.
@@ -599,12 +614,13 @@ npm test        # manifest, settings, note CRUD and write-ordering unit tests
   - mounting only on valid watch URLs;
   - typing works in the real panel while the fake page's global key listener sees **zero** keydowns;
   - minimize and restore;
-  - close hides the panel, the launcher reopens it, and background toggle works;
+  - close prompts for an unexported draft, **Close without downloading** hides the panel, and the launcher reopens it;
+  - the Markdown download has the expected filename and metadata, and a second close after export does not prompt;
   - a header drag and the per-video draft survive a page reload (settings + notes storage);
   - a simulated external write triggers the conflict bar, and **Reload** applies the other version;
-  - clear empties the editor, **Undo** restores it, and the restored draft survives another reload;
+  - the custom clear dialog empties the editor, **Undo** restores it, and the restored draft survives another reload;
   - the host is hidden on the YouTube home page.
-- Unit tests cover manifest invariants, settings normalization/write ordering, note keys, note normalization and note CRUD. Later phases add video-ID parsing, filename sanitization, Markdown export, hashing and import validation.
+- Unit tests cover manifest invariants, settings normalization/write ordering, note keys, note normalization, note CRUD, Markdown/TXT export, filename sanitization and hashing. Later phases add video-ID parsing, backup import validation and library queries.
 
 ### Manual real-YouTube matrix
 
@@ -656,14 +672,14 @@ Key compatibility choices:
 
 ## Limitations and non-goals
 
-### Current Phase 2 build
+### Current Phase 4 build
 
 - Drafts autosave per video and restore after reload. Browser-restart persistence and near-quota pastes still need manual QA.
-- The download button writes a basic `.txt` file. Metadata-rich Markdown/TXT, clipboard copy and the export prompt arrive in Phase 4.
-- Clear uses the browser's native confirm; the **Undo** button restores the cleared text for 8 seconds. Phase 4 replaces the confirm with a custom dialog.
+- Exports default to Markdown; the `saveFormat` setting exists but there is no settings UI for it until Phase 6. Clipboard copy writes the Markdown export.
 - Multi-tab conflict detection is implemented, but if a navigation or page close happens while the conflict bar is open, the local unsaved version may be dropped. Phase 5 polishes conflict/navigation edge cases.
 - Fullscreen host migration is not implemented; the panel may be hidden or clipped in fullscreen until Phase 5.
 - The live YouTube keyboard matrix has not been run yet; the firewall is proven against the simulation and smoke fixture.
+- Firefox download/clipboard behavior remains in the manual QA matrix.
 
 ### General
 
@@ -686,7 +702,7 @@ Key compatibility choices:
 | Toolbar button does nothing | On non-YouTube pages it opens the options/library page; on YouTube check that the content script loaded |
 | Shortcuts still affect the video while typing | Record browser/version and the exact key, then rerun `npm run spike`; Phase 3 will validate against live YouTube |
 | Draft not restored after reload | Confirm the same video ID, that storage is not full, and that the extension was not reloaded mid-session; use the download button before refreshing if the status warns |
-| Download produces a `.txt` file | Expected; Phase 4 adds Markdown, metadata and clipboard options |
+| Download produces a `.md` file | Default export is Markdown with metadata; the plain-text option arrives with the settings UI in Phase 6 |
 | Panel is clipped in fullscreen | Fullscreen host migration is Phase 5; use the normal player for now |
 | Notes missing after closing | Drafts are per video; check the same video ID. The notes library is Phase 6; until then inspect `storage.local` from the extension service worker's DevTools |
 | Firefox add-on disappears | Temporary add-ons are removed on restart; load again or install a signed build |

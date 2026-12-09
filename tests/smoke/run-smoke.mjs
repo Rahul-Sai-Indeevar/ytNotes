@@ -1,5 +1,5 @@
 import { chromium } from "playwright";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -47,6 +47,7 @@ for (const [name, channel] of [
     context = await chromium.launchPersistentContext(profile, {
       channel,
       headless: true,
+      acceptDownloads: true,
       args: [
         `--disable-extensions-except=${extensionPath}`,
         `--load-extension=${extensionPath}`,
@@ -103,9 +104,27 @@ for (const [name, channel] of [
       .click();
     await page.waitForTimeout(100);
 
-    // Close then reopen from the launcher.
+    // Close prompts before closing an unexported draft. Close without a
+    // download, then reopen from the launcher.
     await page
       .locator('lecture-notes-host .ytn-button[data-action="close"]')
+      .click();
+    const closePromptWorked = await page
+      .waitForFunction(
+        () => {
+          const host = document.querySelector("lecture-notes-host");
+          const dialog = host?.shadowRoot?.querySelector(".ytn-dialog-backdrop");
+          return Boolean(dialog && !dialog.hidden);
+        },
+        null,
+        { timeout: 3_000 },
+      )
+      .then(() => true)
+      .catch(() => false);
+    await page
+      .locator(
+        'lecture-notes-host .ytn-dialog-button[data-action="close"]',
+      )
       .click();
     await page.waitForFunction(
       () =>
@@ -123,6 +142,54 @@ for (const [name, channel] of [
         document.querySelector("lecture-notes-host")?.dataset.mode === "open",
     );
     const launcherReopened = (await mode()) === "open";
+
+    // Download the Markdown export, then close again: the second close should
+    // not prompt because this exact content was already exported.
+    let downloadWorked = false;
+    const downloadPromise = page
+      .waitForEvent("download", { timeout: 5_000 })
+      .catch(() => null);
+    await page
+      .locator('lecture-notes-host .ytn-button[data-action="save"]')
+      .click();
+    const download = await downloadPromise;
+    if (download) {
+      const filename = download.suggestedFilename();
+      const path = await download.path();
+      const text = path ? readFileSync(path, "utf8") : "";
+      downloadWorked =
+        filename.endsWith(".md") &&
+        text.includes("# Fake Lecture") &&
+        text.includes("Video ID:") &&
+        text.includes("Video ID:** abcdefghijk") &&
+        text.includes("a b");
+      console.log(
+        `  download: ${downloadWorked ? "ok" : "FAIL"} (${filename})`,
+      );
+    }
+    if (!downloadWorked) failed = true;
+
+    await page.waitForTimeout(700);
+    await page
+      .locator('lecture-notes-host .ytn-button[data-action="close"]')
+      .click();
+    await page.waitForTimeout(400);
+    const noPromptAfterExport = await page
+      .evaluate(() => {
+        const host = document.querySelector("lecture-notes-host");
+        const dialog = host?.shadowRoot?.querySelector(".ytn-dialog-backdrop");
+        return host?.dataset.mode === "closed" && Boolean(dialog?.hidden);
+      })
+      .catch(() => false);
+    if (!noPromptAfterExport) failed = true;
+    console.log(
+      `  close after export: ${noPromptAfterExport ? "ok (no prompt)" : "FAIL"}`,
+    );
+    await page.locator("lecture-notes-host .ytn-launcher").click();
+    await page.waitForFunction(
+      () =>
+        document.querySelector("lecture-notes-host")?.dataset.mode === "open",
+    );
 
     // Exercise the background → content-script toggle path. This is the same
     // path used by the action button and the keyboard command.
@@ -160,6 +227,7 @@ for (const [name, channel] of [
     let geometryRestored = null;
     let draftRestored = false;
     let conflictWorked = false;
+    let clearDialogWorked = false;
     let clearUndoWorked = false;
     let draftRestoredAfterUndo = false;
     const beforeDrag = await host.boundingBox();
@@ -280,10 +348,27 @@ for (const [name, channel] of [
     }
     if (!conflictWorked) failed = true;
 
-    // Clear and undo, then confirm the restored draft survives another reload.
-    page.once("dialog", (dialog) => dialog.accept());
+    // Clear through the custom dialog, undo, then confirm the restored draft
+    // survives another reload.
     await page
       .locator('lecture-notes-host .ytn-button[data-action="clear"]')
+      .click();
+    clearDialogWorked = await page
+      .waitForFunction(
+        () => {
+          const host = document.querySelector("lecture-notes-host");
+          const dialog = host?.shadowRoot?.querySelector(".ytn-dialog-backdrop");
+          return Boolean(dialog && !dialog.hidden);
+        },
+        null,
+        { timeout: 3_000 },
+      )
+      .then(() => true)
+      .catch(() => false);
+    await page
+      .locator(
+        'lecture-notes-host .ytn-dialog-button[data-action="clear"]',
+      )
       .click();
     await page.waitForTimeout(600);
     const clearedValue = await host.evaluate(
@@ -338,6 +423,9 @@ for (const [name, channel] of [
       typedValue === "a b" &&
       pageKeyEvents === 0 &&
       minimized &&
+      closePromptWorked &&
+      downloadWorked &&
+      noPromptAfterExport &&
       closedMode &&
       panelHiddenWhenClosed &&
       launcherReopened &&
@@ -363,6 +451,10 @@ for (const [name, channel] of [
       geometryRestored,
       draftRestored,
       conflictWorked,
+      closePromptWorked,
+      downloadWorked,
+      noPromptAfterExport,
+      clearDialogWorked,
       clearUndoWorked,
       draftRestoredAfterUndo,
       visibleOnHome,
@@ -373,11 +465,17 @@ for (const [name, channel] of [
         typedValue === "a b" ? "ok" : `FAIL(${typedValue})`
       } pageKeys=${pageKeyEvents} minimize=${minimized ? "ok" : "FAIL"} close=${
         closedMode && panelHiddenWhenClosed ? "ok" : "FAIL"
-      } launcher=${launcherReopened ? "ok" : "FAIL"} toggle=${
+      } prompt=${closePromptWorked ? "ok" : "FAIL"} download=${
+        downloadWorked ? "ok" : "FAIL"
+      } noPrompt=${noPromptAfterExport ? "ok" : "FAIL"} launcher=${
+        launcherReopened ? "ok" : "FAIL"
+      } toggle=${
         toggleWorked === null ? "n/a" : toggleWorked ? "ok" : "FAIL"
       } draft=${draftRestored ? "ok" : "FAIL"} conflict=${
         conflictWorked ? "ok" : "FAIL"
-      } clearUndo=${clearUndoWorked ? "ok" : "FAIL"} draft2=${
+      } clearDialog=${clearDialogWorked ? "ok" : "FAIL"} clearUndo=${
+        clearUndoWorked ? "ok" : "FAIL"
+      } draft2=${
         draftRestoredAfterUndo ? "ok" : "FAIL"
       } home=${
         visibleOnHome ? "VISIBLE (bad)" : "hidden"
