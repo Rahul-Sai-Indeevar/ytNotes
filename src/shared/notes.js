@@ -6,9 +6,14 @@ import {
 } from "./rich-text.js";
 
 export const NOTE_PREFIX = "ytn:v1:note:";
+export const CONFLICT_PREFIX = "ytn:v1:conflict:";
 
 export function noteKey(videoId) {
   return `${NOTE_PREFIX}${videoId}`;
+}
+
+export function conflictKey(videoId) {
+  return `${CONFLICT_PREFIX}${videoId}`;
 }
 
 export async function loadNote(videoId) {
@@ -34,6 +39,42 @@ export async function listNotes() {
     .map(([key, value]) => normalizeNote(value, key.slice(NOTE_PREFIX.length)))
     .filter(Boolean)
     .sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+export async function saveConflictBackup(note) {
+  const normalized = normalizeNote(note, note?.videoId ?? "");
+  if (!normalized?.videoId) throw new TypeError("A video ID is required");
+  const now = Date.now();
+  const backup = {
+    ...normalized,
+    backedUpAt: finiteOr(note.backedUpAt, now),
+    reason: typeof note.reason === "string" ? note.reason : "conflict",
+  };
+  await callApi(api.storage.local.set, api.storage.local, {
+    [conflictKey(backup.videoId)]: backup,
+  });
+  return backup;
+}
+
+export async function loadConflictBackup(videoId) {
+  const key = conflictKey(videoId);
+  const result = await callApi(api.storage.local.get, api.storage.local, key);
+  const raw = result?.[key];
+  const note = normalizeNote(raw, videoId);
+  if (!note) return null;
+  return {
+    ...note,
+    backedUpAt: finiteOr(raw?.backedUpAt, note.updatedAt),
+    reason: typeof raw?.reason === "string" ? raw.reason : "conflict",
+  };
+}
+
+export async function deleteConflictBackup(videoId) {
+  await callApi(
+    api.storage.local.remove,
+    api.storage.local,
+    conflictKey(videoId),
+  );
 }
 
 export function normalizeNote(raw, videoId) {

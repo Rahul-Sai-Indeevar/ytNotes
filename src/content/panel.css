@@ -245,6 +245,22 @@
   min-width: 0;
 }
 
+.ytn-recovery {
+  color: #b9e2ff;
+  background: rgba(80, 160, 255, 0.12);
+  border-top-color: rgba(100, 180, 255, 0.3);
+}
+
+.ytn-recovery .ytn-mini-button {
+  color: #d8efff;
+  background: rgba(120, 190, 255, 0.12);
+  border-color: rgba(120, 190, 255, 0.36);
+}
+
+.ytn-recovery .ytn-mini-button:hover {
+  background: rgba(120, 190, 255, 0.22);
+}
+
 .ytn-mini-button {
   padding: 2px 7px;
   color: #ffe6b8;

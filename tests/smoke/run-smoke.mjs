@@ -21,7 +21,11 @@ const fixture = `<!doctype html>
     <title>Fake Lecture - YouTube</title>
   </head>
   <body>
-    <main><h1>Fake YouTube watch page</h1><video></video></main>
+    <main>
+      <h1>Fake YouTube watch page</h1>
+      <div id="movie_player"><video></video></div>
+    </main>
+    <lecture-notes-host id="stale-host" data-stale="true"></lecture-notes-host>
     <script>
       window.__pageKeyEvents = 0;
       window.addEventListener("keydown", () => { window.__pageKeyEvents += 1; });
@@ -70,12 +74,12 @@ for (const [name, channel] of [
     const page = await context.newPage();
     await page.bringToFront();
     await page.goto(watchUrl, { waitUntil: "domcontentloaded" });
-    await page.waitForSelector("lecture-notes-host", {
+    await page.waitForSelector("lecture-notes-host[data-lecture-notes-panel]", {
       state: "attached",
       timeout: 10_000,
     });
 
-    const host = page.locator("lecture-notes-host");
+    const host = page.locator("lecture-notes-host[data-lecture-notes-panel]");
     const mode = async () => host.getAttribute("data-mode");
     const shadowText = async () =>
       host.evaluate((node) => node.shadowRoot?.textContent ?? "");
@@ -84,6 +88,16 @@ for (const [name, channel] of [
         (node) => node.querySelector(".ytn-editor-input")?.innerText ?? null,
       );
 
+    const staleHostRemoved = await page
+      .waitForFunction(
+        () =>
+          !document.getElementById("stale-host") &&
+          document.querySelectorAll("lecture-notes-host").length === 1,
+        null,
+        { timeout: 3_000 },
+      )
+      .then(() => true)
+      .catch(() => false);
     const mountedOnWatch = (await mode()) === "open" &&
       (await shadowText()).includes("Notes");
 
@@ -97,27 +111,152 @@ for (const [name, channel] of [
     const typedValue = await editorText();
     const pageKeyEvents = await page.evaluate(() => window.__pageKeyEvents);
 
+    // The content host must migrate into the fullscreen player and return to
+    // the body when fullscreen ends. The fake player uses the same class that
+    // YouTube adds to its real fullscreen player.
+    let fullscreenMigrationWorked = false;
+    if (mountedOnWatch) {
+      await page.evaluate(() => {
+        document.getElementById("movie_player").classList.add("ytp-fullscreen");
+        document.dispatchEvent(new Event("fullscreenchange"));
+      });
+      const enteredFullscreen = await page
+        .waitForFunction(
+          () => {
+            const host = document.querySelector(
+              "lecture-notes-host[data-lecture-notes-panel]",
+            );
+            return (
+              host?.parentElement === document.getElementById("movie_player")
+            );
+          },
+          null,
+          { timeout: 3_000 },
+        )
+        .then(() => true)
+        .catch(() => false);
+      const visibleInFullscreen = await host.isVisible().catch(() => false);
+
+      await page.evaluate(() => {
+        document
+          .getElementById("movie_player")
+          .classList.remove("ytp-fullscreen");
+        document.dispatchEvent(new Event("fullscreenchange"));
+      });
+      const exitedFullscreen = await page
+        .waitForFunction(
+          () => {
+            const host = document.querySelector(
+              "lecture-notes-host[data-lecture-notes-panel]",
+            );
+            return host?.parentElement === document.body;
+          },
+          null,
+          { timeout: 3_000 },
+        )
+        .then(() => true)
+        .catch(() => false);
+      const visibleAfterFullscreen = await host.isVisible().catch(() => false);
+      fullscreenMigrationWorked =
+        enteredFullscreen &&
+        visibleInFullscreen &&
+        exitedFullscreen &&
+        visibleAfterFullscreen;
+      if (!fullscreenMigrationWorked) failed = true;
+      console.log(
+        `  fullscreen migration: ${
+          fullscreenMigrationWorked ? "ok" : "FAIL"
+        } (in=${enteredFullscreen}, out=${exitedFullscreen})`,
+      );
+    }
+
+    // If YouTube removes the host while rebuilding its watch page, the
+    // watchdog must reattach the existing panel without losing the editor.
+    let watchdogWorked = false;
+    if (mountedOnWatch) {
+      await host.evaluate((node) => node.remove()).catch(() => {});
+      await page.waitForTimeout(1_500);
+      watchdogWorked = await page
+        .waitForFunction(
+          () => {
+            const host = document.querySelector(
+              "lecture-notes-host[data-lecture-notes-panel]",
+            );
+            return Boolean(host?.isConnected);
+          },
+          null,
+          { timeout: 3_000 },
+        )
+        .then(() => true)
+        .catch(() => false);
+      const textAfterWatchdog = await editorText();
+      watchdogWorked = watchdogWorked && textAfterWatchdog === "a b";
+      if (!watchdogWorked) failed = true;
+      console.log(
+        `  mount watchdog: ${
+          watchdogWorked ? "ok" : `FAIL (${JSON.stringify(textAfterWatchdog)})`
+        }`,
+      );
+    }
+
+    // Miniplayer mode hides the panel; leaving it restores the same draft.
+    let miniplayerWorked = false;
+    if (mountedOnWatch) {
+      const hidden = await page.evaluate(async () => {
+        const miniplayer = document.createElement("ytd-miniplayer");
+        miniplayer.id = "test-miniplayer";
+        miniplayer.setAttribute("active", "");
+        document.body.append(miniplayer);
+        document.dispatchEvent(new Event("yt-page-data-updated"));
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        const host = document.querySelector(
+          "lecture-notes-host[data-lecture-notes-panel]",
+        );
+        return getComputedStyle(host).display === "none";
+      });
+      const restored = await page.evaluate(async () => {
+        document.getElementById("test-miniplayer")?.remove();
+        document.dispatchEvent(new Event("yt-page-data-updated"));
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        const host = document.querySelector(
+          "lecture-notes-host[data-lecture-notes-panel]",
+        );
+        return (
+          Boolean(host) &&
+          getComputedStyle(host).display !== "none" &&
+          host.querySelector(".ytn-editor-input")?.innerText === "a b"
+        );
+      });
+      miniplayerWorked = hidden && restored;
+      if (!miniplayerWorked) failed = true;
+      console.log(
+        `  miniplayer hide/restore: ${
+          miniplayerWorked ? "ok" : `FAIL (hidden=${hidden}, restored=${restored})`
+        }`,
+      );
+    }
+
     // Minimize and restore.
     await page
-      .locator('lecture-notes-host .ytn-button[data-action="minimize"]')
+      .locator('lecture-notes-host[data-lecture-notes-panel] .ytn-button[data-action="minimize"]')
       .click();
     await page.waitForTimeout(100);
     const minimizedBox = await host.boundingBox();
     const minimized = Boolean(minimizedBox && minimizedBox.height <= 50);
     await page
-      .locator('lecture-notes-host .ytn-button[data-action="minimize"]')
+      .locator('lecture-notes-host[data-lecture-notes-panel] .ytn-button[data-action="minimize"]')
       .click();
     await page.waitForTimeout(100);
 
     // Close prompts before closing an unexported draft. Close without a
     // download, then reopen from the launcher.
     await page
-      .locator('lecture-notes-host .ytn-button[data-action="close"]')
+      .locator('lecture-notes-host[data-lecture-notes-panel] .ytn-button[data-action="close"]')
       .click();
     const closePromptWorked = await page
       .waitForFunction(
         () => {
-          const host = document.querySelector("lecture-notes-host");
+          const host = document.querySelector("lecture-notes-host[data-lecture-notes-panel]");
           const dialog = host?.shadowRoot?.querySelector(".ytn-dialog-backdrop");
           return Boolean(dialog && !dialog.hidden);
         },
@@ -128,23 +267,23 @@ for (const [name, channel] of [
       .catch(() => false);
     await page
       .locator(
-        'lecture-notes-host .ytn-dialog-button[data-action="close"]',
+        'lecture-notes-host[data-lecture-notes-panel] .ytn-dialog-button[data-action="close"]',
       )
       .click();
     await page.waitForFunction(
       () =>
-        document.querySelector("lecture-notes-host")?.dataset.mode === "closed",
+        document.querySelector("lecture-notes-host[data-lecture-notes-panel]")?.dataset.mode === "closed",
     );
     const closedMode = (await mode()) === "closed";
     const panelHiddenWhenClosed = await page
-      .locator("lecture-notes-host .ytn-panel")
+      .locator("lecture-notes-host[data-lecture-notes-panel] .ytn-panel")
       .isVisible()
       .then((visible) => !visible);
 
-    await page.locator("lecture-notes-host .ytn-launcher").click();
+    await page.locator("lecture-notes-host[data-lecture-notes-panel] .ytn-launcher").click();
     await page.waitForFunction(
       () =>
-        document.querySelector("lecture-notes-host")?.dataset.mode === "open",
+        document.querySelector("lecture-notes-host[data-lecture-notes-panel]")?.dataset.mode === "open",
     );
     const launcherReopened = (await mode()) === "open";
 
@@ -160,13 +299,13 @@ for (const [name, channel] of [
       selection.addRange(range);
     });
     await page
-      .locator('lecture-notes-host .ytn-swatch[data-color="yellow"]')
+      .locator('lecture-notes-host[data-lecture-notes-panel] .ytn-swatch[data-color="yellow"]')
       .click();
     await page.waitForFunction(
       () =>
         Boolean(
           document.querySelector(
-            'lecture-notes-host .ytn-editor-input mark[data-ytn-color="yellow"]',
+            'lecture-notes-host[data-lecture-notes-panel] .ytn-editor-input mark[data-ytn-color="yellow"]',
           ),
         ),
       null,
@@ -183,11 +322,11 @@ for (const [name, channel] of [
       selection.removeAllRanges();
       selection.addRange(range);
     });
-    await page.locator("lecture-notes-host .ytn-swatch-clear").click();
+    await page.locator("lecture-notes-host[data-lecture-notes-panel] .ytn-swatch-clear").click();
     await page.waitForFunction(
       () =>
         !document.querySelector(
-          "lecture-notes-host .ytn-editor-input mark",
+          "lecture-notes-host[data-lecture-notes-panel] .ytn-editor-input mark",
         ),
       null,
       { timeout: 3_000 },
@@ -201,13 +340,13 @@ for (const [name, channel] of [
       selection.addRange(range);
     });
     await page
-      .locator('lecture-notes-host .ytn-swatch[data-color="yellow"]')
+      .locator('lecture-notes-host[data-lecture-notes-panel] .ytn-swatch[data-color="yellow"]')
       .click();
     await page.waitForFunction(
       () =>
         Boolean(
           document.querySelector(
-            'lecture-notes-host .ytn-editor-input mark[data-ytn-color="yellow"]',
+            'lecture-notes-host[data-lecture-notes-panel] .ytn-editor-input mark[data-ytn-color="yellow"]',
           ),
         ),
       null,
@@ -224,13 +363,13 @@ for (const [name, channel] of [
       selection.addRange(range);
     });
     await page
-      .locator('lecture-notes-host .ytn-swatch[data-color="pink"]')
+      .locator('lecture-notes-host[data-lecture-notes-panel] .ytn-swatch[data-color="pink"]')
       .click();
     await page.waitForFunction(
       () =>
         Boolean(
           document.querySelector(
-            'lecture-notes-host .ytn-editor-input mark[data-ytn-color="pink"]',
+            'lecture-notes-host[data-lecture-notes-panel] .ytn-editor-input mark[data-ytn-color="pink"]',
           ),
         ),
       null,
@@ -245,13 +384,13 @@ for (const [name, channel] of [
       selection.addRange(range);
     });
     await page
-      .locator('lecture-notes-host .ytn-swatch[data-color="yellow"]')
+      .locator('lecture-notes-host[data-lecture-notes-panel] .ytn-swatch[data-color="yellow"]')
       .click();
     await page.waitForFunction(
       () =>
         Boolean(
           document.querySelector(
-            'lecture-notes-host .ytn-editor-input mark[data-ytn-color="yellow"]',
+            'lecture-notes-host[data-lecture-notes-panel] .ytn-editor-input mark[data-ytn-color="yellow"]',
           ),
         ),
       null,
@@ -264,22 +403,22 @@ for (const [name, channel] of [
     // the file name; this test chooses TXT and a custom name.
     let downloadWorked = false;
     await page
-      .locator('lecture-notes-host .ytn-button[data-action="save"]')
+      .locator('lecture-notes-host[data-lecture-notes-panel] .ytn-button[data-action="save"]')
       .click();
     await page
-      .locator("lecture-notes-host .ytn-export-format")
+      .locator("lecture-notes-host[data-lecture-notes-panel] .ytn-export-format")
       .waitFor({ state: "visible", timeout: 3_000 });
     await page
-      .locator("lecture-notes-host .ytn-export-format")
+      .locator("lecture-notes-host[data-lecture-notes-panel] .ytn-export-format")
       .selectOption("txt");
     await page
-      .locator("lecture-notes-host .ytn-export-name")
+      .locator("lecture-notes-host[data-lecture-notes-panel] .ytn-export-name")
       .fill("My Custom Notes");
     const downloadPromise = page
       .waitForEvent("download", { timeout: 5_000 })
       .catch(() => null);
     await page
-      .locator('lecture-notes-host .ytn-dialog-button[data-action="download"]')
+      .locator('lecture-notes-host[data-lecture-notes-panel] .ytn-dialog-button[data-action="download"]')
       .click();
     const download = await downloadPromise;
     if (download) {
@@ -300,7 +439,7 @@ for (const [name, channel] of [
     // Copy must place only the notes on the clipboard, with no title/URL/
     // timestamp metadata.
     await page
-      .locator('lecture-notes-host .ytn-button[data-action="copy"]')
+      .locator('lecture-notes-host[data-lecture-notes-panel] .ytn-button[data-action="copy"]')
       .click();
     await page.waitForTimeout(250);
     const clipboardText = await page
@@ -316,12 +455,12 @@ for (const [name, channel] of [
 
     await page.waitForTimeout(700);
     await page
-      .locator('lecture-notes-host .ytn-button[data-action="close"]')
+      .locator('lecture-notes-host[data-lecture-notes-panel] .ytn-button[data-action="close"]')
       .click();
     await page.waitForTimeout(400);
     const noPromptAfterExport = await page
       .evaluate(() => {
-        const host = document.querySelector("lecture-notes-host");
+        const host = document.querySelector("lecture-notes-host[data-lecture-notes-panel]");
         const dialog = host?.shadowRoot?.querySelector(".ytn-dialog-backdrop");
         return host?.dataset.mode === "closed" && Boolean(dialog?.hidden);
       })
@@ -330,10 +469,10 @@ for (const [name, channel] of [
     console.log(
       `  close after export: ${noPromptAfterExport ? "ok (no prompt)" : "FAIL"}`,
     );
-    await page.locator("lecture-notes-host .ytn-launcher").click();
+    await page.locator("lecture-notes-host[data-lecture-notes-panel] .ytn-launcher").click();
     await page.waitForFunction(
       () =>
-        document.querySelector("lecture-notes-host")?.dataset.mode === "open",
+        document.querySelector("lecture-notes-host[data-lecture-notes-panel]")?.dataset.mode === "open",
     );
 
     // Exercise the background → content-script toggle path. This is the same
@@ -350,7 +489,7 @@ for (const [name, channel] of [
       });
       await page.waitForFunction(
         () =>
-          document.querySelector("lecture-notes-host")?.dataset.mode ===
+          document.querySelector("lecture-notes-host[data-lecture-notes-panel]")?.dataset.mode ===
           "closed",
       );
       await worker.evaluate(async () => {
@@ -362,7 +501,7 @@ for (const [name, channel] of [
       });
       await page.waitForFunction(
         () =>
-          document.querySelector("lecture-notes-host")?.dataset.mode === "open",
+          document.querySelector("lecture-notes-host[data-lecture-notes-panel]")?.dataset.mode === "open",
       );
       toggleWorked = true;
     }
@@ -388,26 +527,26 @@ for (const [name, channel] of [
       await page.waitForTimeout(500);
       const afterDrag = await host.boundingBox();
       await page.reload({ waitUntil: "domcontentloaded" });
-      await page.waitForSelector("lecture-notes-host", {
+      await page.waitForSelector("lecture-notes-host[data-lecture-notes-panel]", {
         state: "attached",
         timeout: 10_000,
       });
       await page.waitForTimeout(400);
-      const afterReload = await page.locator("lecture-notes-host").boundingBox();
+      const afterReload = await page.locator("lecture-notes-host[data-lecture-notes-panel]").boundingBox();
       geometryRestored = Boolean(
         afterDrag &&
           afterReload &&
           Math.abs(afterDrag.x - afterReload.x) <= 2 &&
           Math.abs(afterDrag.y - afterReload.y) <= 2 &&
           (await page
-            .locator("lecture-notes-host")
+            .locator("lecture-notes-host[data-lecture-notes-panel]")
             .getAttribute("data-mode")) === "open",
       );
       draftRestored = await page
         .waitForFunction(
           () => {
             const editor = document.querySelector(
-              "lecture-notes-host .ytn-editor-input",
+              "lecture-notes-host[data-lecture-notes-panel] .ytn-editor-input",
             );
             return (
               editor?.innerText === "a b" &&
@@ -459,8 +598,10 @@ for (const [name, channel] of [
       const conflictVisible = await page
         .waitForFunction(
           () => {
-            const host = document.querySelector("lecture-notes-host");
-            const bar = host?.shadowRoot?.querySelector(".ytn-conflict");
+            const host = document.querySelector("lecture-notes-host[data-lecture-notes-panel]");
+            const bar = host?.shadowRoot?.querySelector(
+              ".ytn-conflict:not(.ytn-recovery)",
+            );
             return Boolean(bar && !bar.hidden);
           },
           null,
@@ -471,14 +612,14 @@ for (const [name, channel] of [
       const localValue = await editorText();
       await page
         .locator(
-          'lecture-notes-host .ytn-conflict .ytn-mini-button[data-action="reload"]',
+          'lecture-notes-host[data-lecture-notes-panel] .ytn-conflict:not(.ytn-recovery) .ytn-mini-button[data-action="reload"]',
         )
         .click();
       const synced = await page
         .waitForFunction(
           () =>
             document.querySelector(
-              "lecture-notes-host .ytn-editor-input",
+              "lecture-notes-host[data-lecture-notes-panel] .ytn-editor-input",
             )?.innerText === "remote",
           null,
           { timeout: 3_000 },
@@ -486,7 +627,9 @@ for (const [name, channel] of [
         .then(() => true)
         .catch(() => false);
       const conflictHidden = await page
-        .locator("lecture-notes-host .ytn-conflict")
+        .locator(
+          "lecture-notes-host[data-lecture-notes-panel] .ytn-conflict:not(.ytn-recovery)",
+        )
         .isVisible()
         .then((visible) => !visible)
         .catch(() => false);
@@ -498,15 +641,152 @@ for (const [name, channel] of [
     }
     if (!conflictWorked) failed = true;
 
+    // A conflict followed by navigation must preserve the local version as a
+    // recoverable backup instead of silently dropping it.
+    let conflictRecoveryWorked = false;
+    let expectedRestoredValue = "remote";
+    if (conflictWorked && worker) {
+      const key = "ytn:v1:note:abcdefghijk";
+      const backupKey = "ytn:v1:conflict:abcdefghijk";
+      const externalNote = {
+        videoId: "abcdefghijk",
+        title: "Fake Lecture",
+        channel: "",
+        url: watchUrl,
+        content: "remote2",
+        createdAt: Date.now() - 1_000,
+        updatedAt: Date.now(),
+        lastExportedAt: null,
+        lastExportedHash: null,
+      };
+
+      await host.evaluate((node) => {
+        const editor = node.querySelector(".ytn-editor-input");
+        editor.innerHTML = "backup me";
+        editor.dispatchEvent(new Event("input", { bubbles: true }));
+        editor.focus();
+      });
+      await worker.evaluate(
+        async ({ noteKey, note }) => {
+          await chrome.storage.local.set({ [noteKey]: note });
+        },
+        { noteKey: key, note: externalNote },
+      );
+      const secondConflictVisible = await page
+        .waitForFunction(
+          () => {
+            const host = document.querySelector(
+              "lecture-notes-host[data-lecture-notes-panel]",
+            );
+            const bar = host?.shadowRoot?.querySelector(
+              ".ytn-conflict:not(.ytn-recovery)",
+            );
+            return Boolean(bar && !bar.hidden);
+          },
+          null,
+          { timeout: 3_000 },
+        )
+        .then(() => true)
+        .catch(() => false);
+
+      await page.evaluate(() => {
+        history.pushState({}, "", "/watch?v=zzzzzzzzzzz");
+        document.dispatchEvent(new Event("yt-navigate-finish"));
+      });
+      const switchedAway = await page
+        .waitForFunction(
+          () => {
+            const editor = document.querySelector(
+              "lecture-notes-host[data-lecture-notes-panel] .ytn-editor-input",
+            );
+            return editor?.innerText === "";
+          },
+          null,
+          { timeout: 4_000 },
+        )
+        .then(() => true)
+        .catch(() => false);
+
+      await page.evaluate(() => {
+        history.pushState({}, "", "/watch?v=abcdefghijk");
+        document.dispatchEvent(new Event("yt-navigate-finish"));
+      });
+      const recoveryVisible = await page
+        .waitForFunction(
+          () => {
+            const host = document.querySelector(
+              "lecture-notes-host[data-lecture-notes-panel]",
+            );
+            const bar = host?.shadowRoot?.querySelector(".ytn-recovery");
+            const editor = host?.querySelector(".ytn-editor-input");
+            return Boolean(bar && !bar.hidden) && editor?.innerText === "remote2";
+          },
+          null,
+          { timeout: 5_000 },
+        )
+        .then(() => true)
+        .catch(() => false);
+
+      await page
+        .locator(
+          'lecture-notes-host[data-lecture-notes-panel] .ytn-recovery .ytn-mini-button[data-action="restore"]',
+        )
+        .click()
+        .catch(() => {});
+      const restoredLocal = await page
+        .waitForFunction(
+          () =>
+            document.querySelector(
+              "lecture-notes-host[data-lecture-notes-panel] .ytn-editor-input",
+            )?.innerText === "backup me",
+          null,
+          { timeout: 3_000 },
+        )
+        .then(() => true)
+        .catch(() => false);
+      await page.waitForTimeout(800);
+      const savedContent = await worker
+        .evaluate(
+          async (storageKey) =>
+            (await chrome.storage.local.get(storageKey))[storageKey]?.content,
+          key,
+        )
+        .catch(() => null);
+      const backupCleared = await worker
+        .evaluate(
+          async (storageKey) =>
+            !(await chrome.storage.local.get(storageKey))[storageKey],
+          backupKey,
+        )
+        .catch(() => false);
+
+      conflictRecoveryWorked =
+        secondConflictVisible &&
+        switchedAway &&
+        recoveryVisible &&
+        restoredLocal &&
+        savedContent === "backup me" &&
+        backupCleared;
+      if (conflictRecoveryWorked) expectedRestoredValue = "backup me";
+      if (!conflictRecoveryWorked) failed = true;
+      console.log(
+        `  conflict backup/recovery: ${
+          conflictRecoveryWorked ? "ok" : "FAIL"
+        } (conflict=${secondConflictVisible}, away=${switchedAway}, prompt=${recoveryVisible}, restored=${restoredLocal}, saved=${JSON.stringify(
+          savedContent,
+        )}, cleared=${backupCleared})`,
+      );
+    }
+
     // Clear through the custom dialog, undo, then confirm the restored draft
     // survives another reload.
     await page
-      .locator('lecture-notes-host .ytn-button[data-action="clear"]')
+      .locator('lecture-notes-host[data-lecture-notes-panel] .ytn-button[data-action="clear"]')
       .click();
     clearDialogWorked = await page
       .waitForFunction(
         () => {
-          const host = document.querySelector("lecture-notes-host");
+          const host = document.querySelector("lecture-notes-host[data-lecture-notes-panel]");
           const dialog = host?.shadowRoot?.querySelector(".ytn-dialog-backdrop");
           return Boolean(dialog && !dialog.hidden);
         },
@@ -517,36 +797,36 @@ for (const [name, channel] of [
       .catch(() => false);
     await page
       .locator(
-        'lecture-notes-host .ytn-dialog-button[data-action="clear"]',
+        'lecture-notes-host[data-lecture-notes-panel] .ytn-dialog-button[data-action="clear"]',
       )
       .click();
     await page.waitForTimeout(600);
     const clearedValue = await editorText();
     const undoVisible = await page
-      .locator("lecture-notes-host .ytn-undo")
+      .locator("lecture-notes-host[data-lecture-notes-panel] .ytn-undo")
       .isVisible()
       .catch(() => false);
-    await page.locator("lecture-notes-host .ytn-undo").click();
+    await page.locator("lecture-notes-host[data-lecture-notes-panel] .ytn-undo").click();
     await page.waitForTimeout(800);
     const restoredValue = await editorText();
     clearUndoWorked =
       (clearedValue ?? "").trim() === "" &&
       undoVisible &&
-      restoredValue === "remote";
+      restoredValue === expectedRestoredValue;
     if (!clearUndoWorked) failed = true;
 
     await page.reload({ waitUntil: "domcontentloaded" });
-    await page.waitForSelector("lecture-notes-host", {
+    await page.waitForSelector("lecture-notes-host[data-lecture-notes-panel]", {
       state: "attached",
       timeout: 10_000,
     });
     draftRestoredAfterUndo = await page
       .waitForFunction(
-        () =>
+        (expected) =>
           document.querySelector(
-            "lecture-notes-host .ytn-editor-input",
-          )?.innerText === "remote",
-        null,
+            "lecture-notes-host[data-lecture-notes-panel] .ytn-editor-input",
+          )?.innerText === expected,
+        expectedRestoredValue,
         { timeout: 3_000 },
       )
       .then(() => true)
@@ -563,14 +843,18 @@ for (const [name, channel] of [
     await page.goto(homeUrl, { waitUntil: "domcontentloaded" });
     await page.waitForTimeout(500);
     const visibleOnHome = await page
-      .locator("lecture-notes-host")
+      .locator("lecture-notes-host[data-lecture-notes-panel]")
       .isVisible()
       .catch(() => false);
 
     const pass =
+      staleHostRemoved &&
       mountedOnWatch &&
       typedValue === "a b" &&
       pageKeyEvents === 0 &&
+      fullscreenMigrationWorked &&
+      watchdogWorked &&
+      miniplayerWorked &&
       minimized &&
       closePromptWorked &&
       highlightWorked &&
@@ -584,6 +868,7 @@ for (const [name, channel] of [
       (geometryRestored === null || geometryRestored) &&
       draftRestored &&
       conflictWorked &&
+      conflictRecoveryWorked &&
       clearUndoWorked &&
       draftRestoredAfterUndo &&
       !visibleOnHome;
@@ -591,9 +876,13 @@ for (const [name, channel] of [
 
     results.push({
       browser: name,
+      staleHostRemoved,
       mountedOnWatch,
       typedValue,
       pageKeyEvents,
+      fullscreenMigrationWorked,
+      watchdogWorked,
+      miniplayerWorked,
       minimized,
       closedMode,
       panelHiddenWhenClosed,
@@ -602,6 +891,7 @@ for (const [name, channel] of [
       geometryRestored,
       draftRestored,
       conflictWorked,
+      conflictRecoveryWorked,
       closePromptWorked,
       highlightWorked,
       downloadWorked,
@@ -614,27 +904,29 @@ for (const [name, channel] of [
       pass,
     });
     console.log(
-      `${name}: watch=${mountedOnWatch ? "ok" : "FAIL"} typing=${
-        typedValue === "a b" ? "ok" : `FAIL(${typedValue})`
-      } pageKeys=${pageKeyEvents} minimize=${minimized ? "ok" : "FAIL"} close=${
-        closedMode && panelHiddenWhenClosed ? "ok" : "FAIL"
-      } prompt=${closePromptWorked ? "ok" : "FAIL"} highlight=${
-        highlightWorked ? "ok" : "FAIL"
-      } download=${downloadWorked ? "ok" : "FAIL"} clipboard=${
-        clipboardWorked ? "ok" : "FAIL"
-      } noPrompt=${noPromptAfterExport ? "ok" : "FAIL"} launcher=${
-        launcherReopened ? "ok" : "FAIL"
-      } toggle=${
+      `${name}: stale=${staleHostRemoved ? "ok" : "FAIL"} watch=${
+        mountedOnWatch ? "ok" : "FAIL"
+      } typing=${typedValue === "a b" ? "ok" : `FAIL(${typedValue})`} pageKeys=${
+        pageKeyEvents
+      } fullscreen=${fullscreenMigrationWorked ? "ok" : "FAIL"} watchdog=${
+        watchdogWorked ? "ok" : "FAIL"
+      } miniplayer=${miniplayerWorked ? "ok" : "FAIL"} minimize=${
+        minimized ? "ok" : "FAIL"
+      } close=${closedMode && panelHiddenWhenClosed ? "ok" : "FAIL"} prompt=${
+        closePromptWorked ? "ok" : "FAIL"
+      } highlight=${highlightWorked ? "ok" : "FAIL"} download=${
+        downloadWorked ? "ok" : "FAIL"
+      } clipboard=${clipboardWorked ? "ok" : "FAIL"} noPrompt=${
+        noPromptAfterExport ? "ok" : "FAIL"
+      } launcher=${launcherReopened ? "ok" : "FAIL"} toggle=${
         toggleWorked === null ? "n/a" : toggleWorked ? "ok" : "FAIL"
       } draft=${draftRestored ? "ok" : "FAIL"} conflict=${
         conflictWorked ? "ok" : "FAIL"
-      } clearDialog=${clearDialogWorked ? "ok" : "FAIL"} clearUndo=${
-        clearUndoWorked ? "ok" : "FAIL"
-      } draft2=${
+      } recovery=${conflictRecoveryWorked ? "ok" : "FAIL"} clearDialog=${
+        clearDialogWorked ? "ok" : "FAIL"
+      } clearUndo=${clearUndoWorked ? "ok" : "FAIL"} draft2=${
         draftRestoredAfterUndo ? "ok" : "FAIL"
-      } home=${
-        visibleOnHome ? "VISIBLE (bad)" : "hidden"
-      }`,
+      } home=${visibleOnHome ? "VISIBLE (bad)" : "hidden"}`,
     );
   } catch (error) {
     failed = true;

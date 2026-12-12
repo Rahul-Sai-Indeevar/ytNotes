@@ -8,7 +8,15 @@ import {
   hashContent,
   normalizeFormat,
 } from "../shared/export.js";
-import { deleteNote, loadNote, noteKey, saveNote } from "../shared/notes.js";
+import {
+  deleteConflictBackup,
+  deleteNote,
+  loadConflictBackup,
+  loadNote,
+  noteKey,
+  saveConflictBackup,
+  saveNote,
+} from "../shared/notes.js";
 import {
   HIGHLIGHT_COLORS,
   HIGHLIGHT_LABELS,
@@ -74,6 +82,9 @@ export class NotesPanel {
     this.undoTimer = null;
     this.conflict = null;
     this.conflictActive = false;
+    this.conflictBackupHash = "";
+    this.recovery = null;
+    this.mountContainer = null;
     this.exportedHash = "";
     this.dialogEl = null;
     this.dialogResolver = null;
@@ -212,6 +223,29 @@ export class NotesPanel {
     conflict.append(conflictText, reloadButton, keepButton);
     this.conflictEl = conflict;
 
+    const recovery = el("div", {
+      class: "ytn-conflict ytn-recovery",
+      hidden: true,
+      role: "status",
+    });
+    const recoveryText = el("span", { class: "ytn-conflict-text" });
+    recoveryText.textContent =
+      "Unsaved local changes from another tab were preserved.";
+    const restoreButton = document.createElement("button");
+    restoreButton.type = "button";
+    restoreButton.className = "ytn-mini-button";
+    restoreButton.dataset.action = "restore";
+    restoreButton.textContent = "Restore";
+    restoreButton.addEventListener("click", () => void this.restoreRecovery());
+    const discardButton = document.createElement("button");
+    discardButton.type = "button";
+    discardButton.className = "ytn-mini-button";
+    discardButton.dataset.action = "discard";
+    discardButton.textContent = "Discard";
+    discardButton.addEventListener("click", () => void this.discardRecovery());
+    recovery.append(recoveryText, restoreButton, discardButton);
+    this.recoveryEl = recovery;
+
     const footer = el("div", { class: "ytn-footer" });
     const status = el("span", {
       class: "ytn-status",
@@ -257,7 +291,7 @@ export class NotesPanel {
     });
     this.resizeEl = resize;
 
-    panel.append(header, editor, conflict, footer, resize);
+    panel.append(header, editor, recovery, conflict, footer, resize);
 
     const launcher = document.createElement("button");
     launcher.type = "button";
@@ -317,7 +351,9 @@ export class NotesPanel {
     this.editor = notesEditor;
     host.appendChild(notesEditor);
 
-    (document.body ?? document.documentElement).appendChild(host);
+    const container = document.body ?? document.documentElement;
+    container.appendChild(host);
+    this.mountContainer = container;
     this.updateFromInput();
   }
 
@@ -479,6 +515,47 @@ export class NotesPanel {
       `bottom: auto !important; width: ${Math.round(geometry.width)}px !important; ` +
       `height: ${Math.round(height)}px !important; transform: none !important;`;
     this.host.style.setProperty("--ytn-alpha", String(this.settings.opacity));
+  }
+
+  setMountContainer(container, { force = false } = {}) {
+    if (!this.host) return false;
+    const fallback = document.body ?? document.documentElement;
+    const target =
+      container &&
+      container.isConnected &&
+      container !== document.documentElement &&
+      !(container instanceof HTMLVideoElement)
+        ? container
+        : fallback;
+    if (!target) return false;
+    const active = document.activeElement;
+    const hadEditorFocus = Boolean(
+      active && active !== this.host && this.host.contains(active),
+    );
+    this.mountContainer = target;
+    if (force || this.host.parentNode !== target) {
+      target.appendChild(this.host);
+      this.applyHostStyles();
+      if (hadEditorFocus) {
+        requestAnimationFrame(() => this.focusEditor());
+      }
+    }
+    return this.host.parentNode === target;
+  }
+
+  ensureMounted() {
+    if (!this.host) return false;
+    const fallback = document.body ?? document.documentElement;
+    const target = this.mountContainer?.isConnected
+      ? this.mountContainer
+      : fallback;
+    if (!target) return false;
+    if (!this.host.isConnected || this.host.parentNode !== target) {
+      target.appendChild(this.host);
+      this.applyHostStyles();
+      return true;
+    }
+    return false;
   }
 
   clampedGeometry() {
@@ -807,7 +884,9 @@ export class NotesPanel {
     this.lastSavedHtml = "";
     this.exportedHash = "";
     this.dirty = false;
+    this.conflictBackupHash = "";
     this.hideConflict();
+    this.hideRecovery();
     this.hideUndo();
     this.updateTitle();
     this.setEditorHtml("");
@@ -840,6 +919,77 @@ export class NotesPanel {
             : "Extension reloaded — refresh the page",
         );
       }
+    }
+
+    await this.loadRecovery(id, token);
+  }
+
+  async loadRecovery(id, token) {
+    try {
+      const backup = await loadConflictBackup(id);
+      if (token !== this.loadToken || this.videoId !== id) return;
+      if (!backup) return;
+      const backupHtml = sanitizeHtml(noteToHtml(backup));
+      if (
+        !htmlToPlainText(backupHtml).trim() ||
+        backupHtml === this.lastSavedHtml
+      ) {
+        await deleteConflictBackup(id);
+        return;
+      }
+      this.recovery = backup;
+      if (this.recoveryEl) this.recoveryEl.hidden = false;
+      this.setStatus("Recovered local changes are available");
+    } catch (error) {
+      console.warn("[Lecture Notes] Could not load a conflict backup", error);
+    }
+  }
+
+  hideRecovery() {
+    this.recovery = null;
+    if (this.recoveryEl) this.recoveryEl.hidden = true;
+  }
+
+  async restoreRecovery() {
+    const backup = this.recovery;
+    if (!backup) return;
+    const id = this.videoId;
+    const html = sanitizeHtml(noteToHtml(backup));
+    this.hideConflict();
+    this.setEditorHtml(html);
+    this.dirty = true;
+    this.setStatus("Restoring recovered changes…");
+    await this.flush();
+    if (this.videoId !== id) return;
+    if (this.lastSavedHtml === html) {
+      try {
+        await deleteConflictBackup(id);
+      } catch (error) {
+        console.warn(
+          "[Lecture Notes] Could not remove the conflict backup",
+          error,
+        );
+      }
+      this.hideRecovery();
+      this.setStatus("Recovered changes saved locally");
+    } else {
+      this.recovery = backup;
+      if (this.recoveryEl) this.recoveryEl.hidden = false;
+      this.setStatus("Could not save recovered changes — download a copy");
+    }
+  }
+
+  async discardRecovery() {
+    const id = this.videoId;
+    this.hideRecovery();
+    this.setStatus("Recovered changes discarded");
+    try {
+      await deleteConflictBackup(id);
+    } catch (error) {
+      console.warn(
+        "[Lecture Notes] Could not remove the conflict backup",
+        error,
+      );
     }
   }
 
@@ -877,7 +1027,11 @@ export class NotesPanel {
     this.maxWaitTimer = null;
 
     const id = this.videoId;
-    if (!id || !this.editor || this.conflictActive) return;
+    if (!id || !this.editor) return;
+    if (this.conflictActive) {
+      await this.backupLocalConflict(id);
+      return;
+    }
     const snapshot = this.editorSnapshot();
     const { html, text: content } = snapshot;
 
@@ -942,6 +1096,18 @@ export class NotesPanel {
           throw new Error("Extension context invalidated");
         }
         await saveNote(note);
+        if (this.conflictBackupHash || this.recovery) {
+          try {
+            await deleteConflictBackup(id);
+          } catch (error) {
+            console.warn(
+              "[Lecture Notes] Could not remove the conflict backup",
+              error,
+            );
+          }
+          this.conflictBackupHash = "";
+          if (this.videoId === id) this.hideRecovery();
+        }
         if (this.videoId !== id) return;
         this.note = note;
         this.lastSavedContent = content;
@@ -962,6 +1128,49 @@ export class NotesPanel {
       });
 
     await this.writeChain;
+  }
+
+  async backupLocalConflict(id) {
+    const snapshot = this.editorSnapshot();
+    if (
+      !snapshot.text.trim() ||
+      snapshot.html === this.lastSavedHtml ||
+      snapshot.html === this.conflictBackupHash
+    ) {
+      return;
+    }
+
+    const now = Date.now();
+    const backup = {
+      videoId: id,
+      title: this.videoTitle || this.note?.title || "",
+      channel: this.note?.channel || "",
+      url: this.videoUrl || this.note?.url || location.href,
+      content: snapshot.text,
+      html: snapshot.html,
+      createdAt: this.note?.createdAt ?? now,
+      updatedAt: now,
+      lastExportedAt: this.note?.lastExportedAt ?? null,
+      lastExportedHash: this.note?.lastExportedHash ?? null,
+      backedUpAt: now,
+      reason: "conflict",
+    };
+
+    try {
+      await saveConflictBackup(backup);
+      this.conflictBackupHash = snapshot.html;
+      if (this.videoId === id) {
+        this.setStatus("Local changes preserved for recovery");
+      }
+    } catch (error) {
+      console.warn("[Lecture Notes] Could not back up local changes", error);
+      this.dirty = true;
+      this.setStatus(
+        isExtensionContextValid()
+          ? "Could not save — download a copy"
+          : "Extension reloaded — refresh the page",
+      );
+    }
   }
 
   handleStorageChanged(changes, areaName) {
@@ -1015,8 +1224,19 @@ export class NotesPanel {
 
   reloadConflict() {
     const external = this.conflict;
+    const id = this.videoId;
     this.hideConflict();
+    this.hideRecovery();
+    this.conflictBackupHash = "";
     this.applyExternalNote(external);
+    if (id) {
+      void deleteConflictBackup(id).catch((error) => {
+        console.warn(
+          "[Lecture Notes] Could not remove the conflict backup",
+          error,
+        );
+      });
+    }
   }
 
   keepConflict() {
@@ -1057,6 +1277,9 @@ export class NotesPanel {
       this.applyAll();
       this.persist({ minimized: false });
     }
+    if (this.videoId && !this.recovery) {
+      void this.loadRecovery(this.videoId, this.loadToken);
+    }
     if (focus) {
       requestAnimationFrame(() => this.focusEditor());
     }
@@ -1069,8 +1292,10 @@ export class NotesPanel {
     }
     const result = await this.showDialog({
       title: "Close notes?",
-      message:
-        "Your draft is saved locally. Download a copy before closing the panel?",
+      message: this.conflictActive
+        ? "Another tab changed this note. Your local version will be kept " +
+          "for recovery. Download a copy before closing?"
+        : "Your draft is saved locally. Download a copy before closing the panel?",
       actions: [
         { id: "download", label: "Download & close", primary: true },
         { id: "close", label: "Close without downloading" },

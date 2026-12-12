@@ -2,7 +2,7 @@
 
 A cross-browser extension that puts a translucent, resizable notes panel directly on YouTube lecture pages. Notes autosave per video as a draft, can be exported as a file, and typing in the panel does not trigger YouTube's Space/K/J/L/arrow-key shortcuts.
 
-> **Status: Phase 4.5 complete (v0.5.0).** The panel shell, keyboard firewall, per-video draft autosave, draft restore, conflict detection, Markdown/TXT/Word-compatible/HTML export with a format-and-filename dialog, notes-only clipboard copy, colored sentence highlights, clear-and-undo, custom close/clear dialogs and export-aware close prompting are working. Fullscreen handling, the notes library and cross-browser QA are the next phases.
+> **Status: Phase 5 complete (v0.6.0).** The panel shell, keyboard firewall, per-video draft autosave, draft restore, conflict detection and recovery, fullscreen host migration, stale-host/watchdog repair, miniplayer hiding, Markdown/TXT/Word-compatible/HTML export with a format-and-filename dialog, notes-only clipboard copy, colored sentence highlights, clear-and-undo, custom close/clear dialogs and export-aware close prompting are working. The notes library, live keyboard matrix and cross-browser QA are the next phases.
 
 > Not affiliated with, endorsed by, or sponsored by YouTube or Google.
 
@@ -69,7 +69,7 @@ A cross-browser extension that puts a translucent, resizable notes panel directl
 | 2 | Per-video storage, autosave, draft restore, save queue, quota handling | **Complete** |
 | 3 | Keyboard/mouse firewall on real YouTube | Firewall built; live matrix pending |
 | 4 | Rich editor, colored highlights, MD/TXT/DOC/HTML export dialog, notes-only clipboard, clear/undo, close dialog | **Complete** |
-| 5 | SPA navigation, fullscreen, ads/live/playlist hardening | SPA/draft switching done; fullscreen and edge cases pending |
+| 5 | SPA navigation, fullscreen, ads/live/playlist hardening | **Complete** |
 | 6 | Background action/command, options page, notes library, import/export | Toolbar/commands done; library/import pending |
 | 7 | Cross-browser QA, packaging, store assets | Not started |
 | 8 | Optional AI polish + LaTeX preview | Not started |
@@ -128,6 +128,15 @@ A cross-browser extension that puts a translucent, resizable notes panel directl
 - Custom close/clear dialogs now support embedded form content and return both the chosen action and its data.
 - Smoke coverage for highlighting, highlight persistence across reload, custom TXT filename, notes-only clipboard content and close-prompt suppression. Unit tests cover HTML sanitization, highlight migration, all four export formats and custom name handling.
 
+### Phase 5 deliverables — page and playback hardening
+
+- **Fullscreen host migration.** The panel host moves into `document.fullscreenElement` (or YouTube's `.ytp-fullscreen` player when the browser exposes only the native video element) and returns to `document.body` on exit. It is appended last so it stays above the player controls, and its focus is restored after the move. The keyboard firewall handles the extra `fullscreenchange` and `webkitfullscreenchange` events.
+- **Ensure-mounted watchdog.** Every second, and after SPA navigation, the content script verifies that the current panel host is still connected to the expected container. If YouTube rebuilt the watch page and removed it, the same host is reattached without losing editor content.
+- **Stale-host cleanup.** Any duplicate or extension-reload `lecture-notes-host` left in the DOM is removed before mounting, and duplicate hosts are swept again by the watchdog.
+- **Playback modes.** Ads, live streams, premieres and playlist `/watch` URLs continue to use the same 11-character video ID and draft. Theater mode is clamped by the existing resize handler. Miniplayer mode hides the panel and restores it when the miniplayer closes; the draft is flushed first.
+- **Conflict recovery.** If a navigation or close happens while the multi-tab conflict bar is open, the local version is written to `ytn:v1:conflict:<videoId>` instead of being dropped. Returning to the video shows a **Restore** / **Discard** recovery bar. Restoring saves the local version and removes the backup; explicit **Reload** from the conflict bar discards the backup.
+- **Verification.** Smoke covers fullscreen-class migration in and out, host removal/watchdog reattachment, miniplayer hide/restore, stale-host cleanup, conflict navigation away/back, restore, storage save and backup cleanup. Unit tests cover the conflict-backup namespace, sanitization and CRUD.
+
 ---
 
 ## Quick start (development)
@@ -158,7 +167,7 @@ After rebuilding, reload the extension and refresh the YouTube tab. Chrome does 
 
 ```powershell
 npm run build     # produce dist/chrome and dist/firefox
-npm test          # manifest and settings-normalization unit tests
+npm test          # manifest, settings, notes, conflict backup, rich-text and export tests
 npm run spike     # keyboard-isolation experiment in Chrome, Edge and Firefox
 npm run smoke     # load the extension in Chromium/Edge and exercise the panel
 ```
@@ -222,9 +231,10 @@ Recent branded Chrome builds block `--load-extension` when the browser is starte
 
 1. **Content script** (`content.js`)
    - Runs at `document_start` so the keyboard firewall is registered before YouTube's own scripts.
-   - Owns the panel host, shadow root, slotted contenteditable editor, highlight toolbar, drag/resize/minimize behavior, SPA refresh, per-video autosave and export/download.
-   - Installs pointer/click isolation so panel interactions do not reach YouTube's player.
-   - Detects external writes to the current note and pauses autosave behind a conflict bar.
+   - Owns the panel host, shadow root, slotted contenteditable editor, highlight toolbar, drag/resize/minimize behavior, SPA refresh, fullscreen reparenting, per-video autosave and export/download.
+   - Installs pointer/click isolation so panel interactions do not reach YouTube's player, including after the host moves into the fullscreen player.
+   - Runs a 1-second ensure-mounted watchdog, cleans stale hosts and hides the panel in miniplayer mode.
+   - Detects external writes to the current note, pauses autosave behind a conflict bar and preserves the local version as a recoverable backup when the user navigates or closes.
    - Uses one shadow dialog for close/clear confirmation; the keyboard firewall routes Escape to the dialog.
 2. **Background** (`background.js`)
    - Chrome: MV3 service worker.
@@ -238,13 +248,15 @@ Recent branded Chrome builds block `--load-extension` when the browser is starte
 ### Panel DOM shape
 
 ```html
-<lecture-notes-host data-mode="open">   <!-- light DOM, fixed position -->
+<lecture-notes-host data-lecture-notes-panel data-mode="open">   <!-- light DOM, fixed position -->
   #shadow-root
     <style>…panel styling…</style>
     <div class="ytn-panel">
       <header class="ytn-header">…toolbar…</header>
       <div class="ytn-format">…yellow/pink/blue/green swatches…</div>
       <div class="ytn-editor"><slot></slot></div>
+      <div class="ytn-recovery">…Restore / Discard recovered local changes…</div>
+      <div class="ytn-conflict">…Reload / Keep mine…</div>
       <footer class="ytn-footer">…status, counts, opacity…</footer>
       <div class="ytn-resize"></div>
     </div>
@@ -279,9 +291,15 @@ The contenteditable editor deliberately stays in the **light DOM**. It is render
   createdAt, updatedAt,
   lastExportedAt, lastExportedHash
 }
+
+// ytn:v1:conflict:<videoId>  (temporary recovery snapshot)
+{
+  ...same note fields,
+  backedUpAt, reason: "conflict"
+}
 ```
 
-Notes are keyed by the 11-character YouTube video ID. The same lecture opened from a playlist, a timestamp link or a different session resolves to the same draft. Old notes that only have `content` are migrated on load: their line breaks become `<br>` markup and their plain text is unchanged.
+Notes are keyed by the 11-character YouTube video ID. The same lecture opened from a playlist, a timestamp link or a different session resolves to the same draft. Old notes that only have `content` are migrated on load: their line breaks become `<br>` markup and their plain text is unchanged. Conflict snapshots live under a separate key, so they never appear in the notes library or get exported accidentally.
 
 ### Save pipeline (implemented in Phase 2)
 
@@ -291,6 +309,7 @@ Notes are keyed by the 11-character YouTube video ID. The same lecture opened fr
 - Empty content removes the note key (`clear` really clears), while an 8-second undo button restores accidental clears.
 - Quota and invalidated-context failures keep the text in memory and change the footer status to a download warning; the toolbar download remains available.
 - `storage.onChanged` watches the current video key. If another tab writes while this tab is dirty, autosave pauses and a conflict bar offers **Reload** or **Keep mine**.
+- If the user navigates or closes while that conflict bar is open, the local version is saved to `ytn:v1:conflict:<videoId>`. The next visit shows **Restore** / **Discard** so the local text is not silently lost.
 - Exports are generated from the editor's current HTML/text, not a stale storage value. The note stores `lastExportedAt` and an FNV-1a `lastExportedHash` over the current HTML, so closing without changes after an export or copy does not prompt.
 - Copy writes only the notes. Rich clipboard targets get sanitized `text/html` (with highlights); all other targets get plain note text. Download metadata stays in the downloaded file, not on the clipboard.
 
@@ -347,7 +366,7 @@ The production editor is now contenteditable so highlights can be rendered; the 
 
 **Problem:** Only descendants of `document.fullscreenElement` are rendered in fullscreen.
 
-**Solution:** On `fullscreenchange`, move the host into the fullscreen element, append it last and give it a maximum `z-index`; on exit, move it back to `document.body`. Re-apply after SPA navigation because YouTube may recreate its player. Position is clamped to the viewport in both modes. Browser-level `Esc` still exits fullscreen and cannot be prevented; this is documented.
+**Solution:** On `fullscreenchange` / `webkitfullscreenchange`, move the host into the fullscreen element, append it last and give it a maximum `z-index`; on exit, move it back to `document.body`. If the browser only exposes the native `<video>` element, fall back to YouTube's `.ytp-fullscreen` player container. Re-apply after SPA navigation and on the ensure-mounted watchdog because YouTube may recreate its player. Position is clamped to the viewport in both modes, and editor focus is restored after the move. Browser-level `Esc` still exits fullscreen and cannot be prevented; this is documented. A browser-native video-only fullscreen surface cannot host DOM overlays; use YouTube's player fullscreen for the panel.
 
 ### 6. YouTube is a single-page app, so navigation does not reload the content script
 
@@ -359,8 +378,8 @@ The production editor is now contenteditable so highlights can be rendered; the 
 - Add a cheap 1-second `location.href` comparison as a fallback.
 - Before switching, flush the old draft using the **old** video ID.
 - After switching, load the new video's draft.
-- Hide the host entirely on non-watch pages.
-- Keep a watchdog that re-appends the host if YouTube removes it, and a versioned host ID so stale panels from an extension reload are cleaned up.
+- Hide the host entirely on non-watch pages, and in miniplayer mode after flushing the draft.
+- Keep a 1-second watchdog that re-appends the host if YouTube removes it, plus a stale-host sweep so duplicate panels from an extension reload are cleaned up.
 
 ### 7. Autosave races and data loss
 
@@ -449,7 +468,7 @@ The prompt appears only when the content is non-empty and differs from the last 
 
 **Problem:** Two tabs can overwrite each other's draft.
 
-**Solution:** Listen to `storage.onChanged`. If the local editor is clean, update it; if it is dirty, show a conflict banner with “Reload from other tab” / “Keep mine.” Never silently overwrite while the user is typing.
+**Solution:** Listen to `storage.onChanged`. If the local editor is clean, update it; if it is dirty, show a conflict banner with “Reload from other tab” / “Keep mine.” Never silently overwrite while the user is typing. If the tab navigates or the panel closes while the conflict is unresolved, write the local version to a conflict-backup key; the next visit offers **Restore** or **Discard**.
 
 ### 17. AI privacy, CSP and LaTeX assets
 
@@ -562,7 +581,7 @@ Estimates assume one developer and include manual QA time.
 - [x] Port the validated firewall into the content script.
 - [x] Implement pointer/click isolation on the panel host.
 - [x] Add `Ctrl/Cmd+S` and `Esc`; keep native clipboard/undo.
-- [ ] Validate pointer/click isolation in fullscreen (depends on Phase 5 host migration).
+- [ ] Validate pointer/click isolation in fullscreen on live YouTube (host migration is implemented in Phase 5; live matrix pending).
 - [ ] Run the full keyboard matrix on live YouTube in Chrome, Edge and Firefox.
 - [ ] Document any browser-specific behavior.
 
@@ -586,15 +605,17 @@ Estimates assume one developer and include manual QA time.
 
 **Verification:** Chromium and Edge smoke highlight the draft, reload and verify the mark, download a custom-named TXT through the format dialog, verify clipboard text contains only the notes, confirm the close prompt disappears after export/copy, and exercise the custom clear/undo path. Unit tests cover Markdown/TXT/DOC/HTML output, metadata, highlight markup, filename sanitization and hashing. Firefox download/clipboard behavior remains in the manual matrix.
 
-### Phase 5 — SPA and fullscreen hardening (1 day)
+### Phase 5 — SPA and fullscreen hardening (1 day) — complete
 
-- [ ] Navigation detection and draft switching.
-- [ ] Fullscreen host migration and re-application after navigation.
-- [ ] Ensure-mounted watchdog and stale-host cleanup.
-- [ ] Ads, live streams, premieres, playlists, theater mode and miniplayer tests.
-- [ ] Multi-tab conflict banner polish.
+- [x] Navigation detection and draft switching.
+- [x] Fullscreen host migration and re-application after navigation.
+- [x] Ensure-mounted watchdog and stale-host cleanup.
+- [x] Ads, live streams, premieres, playlists, theater mode and miniplayer handling.
+- [x] Multi-tab conflict banner polish and local-version recovery.
 
 **Acceptance:** playlist navigation and rapid video switching never mix drafts; fullscreen enter/exit works; no duplicate panels; no lost drafts around ads or navigation.
+
+**Verification:** smoke checks the host moving into a fullscreen player and back to the body, watchdog reattachment after host removal, miniplayer hide/restore, stale-host removal, and conflict backup → navigation away/back → restore, saved content and backup cleanup. The real-YouTube fullscreen/ad/live/playlist matrix remains part of Phase 3/7 manual QA because the automated fixture cannot drive YouTube's real player.
 
 ### Phase 6 — Extension surfaces (1 day)
 
@@ -651,6 +672,10 @@ npm test        # manifest, settings, note CRUD, export and hashing tests
 - The smoke test serves a fake YouTube page, loads the built extension, and verifies:
   - mounting only on valid watch URLs;
   - typing works in the real contenteditable panel while the fake page's global key listener sees **zero** keydowns;
+  - stale hosts from an older inject are removed before mounting;
+  - the host migrates into a fullscreen player and back to the body without losing the editor;
+  - removing the host triggers the ensure-mounted watchdog and restores the same draft;
+  - miniplayer mode hides the panel and leaving it restores the draft;
   - minimize and restore;
   - close prompts for an unexported draft, **Close without downloading** hides the panel, and the launcher reopens it;
   - a yellow highlight is applied, persists through autosave and is restored after reload;
@@ -659,9 +684,10 @@ npm test        # manifest, settings, note CRUD, export and hashing tests
   - a second close after export/copy does not prompt;
   - a header drag and the per-video draft survive a page reload (settings + notes storage);
   - a simulated external write triggers the conflict bar, and **Reload** applies the other version;
+  - a second conflict followed by SPA navigation preserves the local text as a backup; returning shows **Restore**, saving writes the local text and removing the backup;
   - the custom clear dialog empties the editor, **Undo** restores it, and the restored draft survives another reload;
   - the host is hidden on the YouTube home page.
-- Unit tests cover manifest invariants, settings normalization/write ordering, note keys, note normalization/migration, note CRUD, rich-text sanitization and conversion, all four export formats, filename sanitization, custom names and hashing. Later phases add video-ID parsing, backup import validation and library queries.
+- Unit tests cover manifest invariants, settings normalization/write ordering, note keys, note normalization/migration, note CRUD, conflict-backup CRUD and sanitization, rich-text sanitization and conversion, all four export formats, filename sanitization, custom names and hashing. Later phases add video-ID parsing, backup import validation and library queries.
 
 ### Manual real-YouTube matrix
 
@@ -718,14 +744,15 @@ Key compatibility choices:
 
 ## Limitations and non-goals
 
-### Current Phase 4.5 build
+### Current Phase 5 build
 
 - Drafts (including highlights) autosave per video and restore after reload. Browser-restart persistence and near-quota pastes still need manual QA.
 - The download dialog lets the user pick MD/TXT/DOC/HTML and edit the file name; the chosen format is remembered. There is no separate settings-page control until Phase 6.
 - The `.doc` option is Word-compatible HTML, not a binary `.docx`. Word opens it and preserves highlights, but a future version may add a true `.docx` writer.
 - Removing a highlight or applying a new color is an explicit DOM edit. Typing undo remains native, but the browser may not include the highlight operation in its undo stack.
-- Multi-tab conflict detection is implemented, but if a navigation or page close happens while the conflict bar is open, the local unsaved version may be dropped. Phase 5 polishes conflict/navigation edge cases.
-- Fullscreen host migration is not implemented; the panel may be hidden or clipped in fullscreen until Phase 5.
+- Fullscreen migration is implemented for YouTube's player fullscreen and the standard Fullscreen API. Automated coverage simulates YouTube's fullscreen class; the real fullscreen/ad/live/playlist matrix still needs live-site QA. A browser-native video-only fullscreen surface cannot show DOM overlays.
+- Miniplayer mode intentionally hides the panel; the draft is flushed before hiding and restored when the miniplayer closes.
+- If a conflict backup cannot be written because storage is full, the footer warns and the local text stays in memory until the page changes; download a copy immediately in that case.
 - The live YouTube keyboard matrix has not been run yet; the firewall is proven against the simulation and smoke fixture, and smoke verifies the contenteditable editor.
 - Firefox download/clipboard behavior remains in the manual QA matrix.
 
@@ -753,7 +780,8 @@ Key compatibility choices:
 | Download is `.md` when I wanted another format | Click **Download notes** and choose Markdown, TXT, Word-compatible `.doc` or HTML in the format menu before downloading; the choice is remembered for next time |
 | Clipboard contains a title/URL/timestamp | The copy button now writes notes only. If an older build is loaded, rebuild, reload the extension and refresh YouTube |
 | Highlights disappear after export | Use DOC or HTML to preserve colors; TXT is plain text and Markdown stores highlights as inline `<mark>` HTML that some simple renderers ignore |
-| Panel is clipped in fullscreen | Fullscreen host migration is Phase 5; use the normal player for now |
+| Panel is missing in fullscreen | Use YouTube's player fullscreen rather than a browser-native video-only fullscreen surface. Rebuild/reload the extension so the Phase 5 host migration is present, then refresh the tab |
+| Local changes disappeared after a multi-tab conflict | Return to the same video; a **Restore** / **Discard** bar should offer the preserved local version. If it does not, the browser may have failed the backup write because storage was full |
 | Notes missing after closing | Drafts are per video; check the same video ID. The notes library is Phase 6; until then inspect `storage.local` from the extension service worker's DevTools |
 | Firefox add-on disappears | Temporary add-ons are removed on restart; load again or install a signed build |
 

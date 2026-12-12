@@ -28,18 +28,53 @@ globalThis.chrome = {
 };
 
 const {
+  CONFLICT_PREFIX,
   NOTE_PREFIX,
+  conflictKey,
   noteKey,
   normalizeNote,
+  deleteConflictBackup,
   deleteNote,
   listNotes,
+  loadConflictBackup,
   loadNote,
+  saveConflictBackup,
   saveNote,
 } = await import("../../src/shared/notes.js?notes-test");
 
 test("note keys are namespaced by schema version and video ID", () => {
   assert.equal(noteKey("abcdefghijk"), `${NOTE_PREFIX}abcdefghijk`);
   assert.match(noteKey("abcdefghijk"), /^ytn:v1:note:abcdefghijk$/);
+});
+
+test("conflict backups use a separate namespace and round-trip safely", async () => {
+  const videoId = "conflict001";
+  assert.equal(conflictKey(videoId), `${CONFLICT_PREFIX}${videoId}`);
+
+  const backup = await saveConflictBackup({
+    videoId,
+    title: "Recovered lecture",
+    url: "https://www.youtube.com/watch?v=conflict001",
+    content: "local text",
+    html: '<mark data-ytn-color="blue" onclick="bad()">local text</mark>',
+    createdAt: 100,
+    updatedAt: 200,
+    lastExportedAt: null,
+    lastExportedHash: null,
+    backedUpAt: 300,
+    reason: "conflict",
+  });
+
+  assert.equal(backup.backedUpAt, 300);
+  assert.equal(
+    backup.html,
+    '<mark data-ytn-color="blue" style="background-color: #b8ddff; color: #111820;">local text</mark>',
+  );
+  assert.deepEqual(await loadConflictBackup(videoId), backup);
+  assert.equal((await listNotes()).some((note) => note.videoId === videoId), false);
+
+  await deleteConflictBackup(videoId);
+  assert.equal(await loadConflictBackup(videoId), null);
 });
 
 test("normalizeNote fills defaults and keeps content", () => {

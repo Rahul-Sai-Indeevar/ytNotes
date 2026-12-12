@@ -1,6 +1,6 @@
 {
   "name": "lecture-notes-for-youtube",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "private": true,
   "type": "module",
   "description": "A cross-browser extension that adds a translucent, resizable notes panel to YouTube lectures.",

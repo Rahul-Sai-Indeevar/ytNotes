@@ -11,6 +11,7 @@ let currentVideoId = null;
 let refreshTimer = null;
 let titleAttempts = 0;
 let lastHref = location.href;
+let lastMiniplayerState = false;
 
 if (window.top === window && !globalThis.__lectureNotesInitialized) {
   globalThis.__lectureNotesInitialized = true;
@@ -20,6 +21,7 @@ if (window.top === window && !globalThis.__lectureNotesInitialized) {
 
 function init() {
   whenBodyReady(() => {
+    removeStaleHosts();
     void refresh();
 
     document.addEventListener("yt-navigate-finish", () => scheduleRefresh());
@@ -32,9 +34,22 @@ function init() {
     });
     window.addEventListener("pagehide", () => void panel?.flush());
 
+    for (const eventName of [
+      "fullscreenchange",
+      "webkitfullscreenchange",
+    ]) {
+      document.addEventListener(eventName, handleFullscreenChange);
+    }
+
     setInterval(() => {
       if (location.href !== lastHref) {
         lastHref = location.href;
+        scheduleRefresh();
+      }
+      ensurePanelMounted();
+      const miniplayer = isMiniplayerActive();
+      if (miniplayer !== lastMiniplayerState) {
+        lastMiniplayerState = miniplayer;
         scheduleRefresh();
       }
     }, REFRESH_FALLBACK_MS);
@@ -45,6 +60,66 @@ function init() {
       }
     });
   });
+}
+
+function handleFullscreenChange() {
+  syncPanelMount({ force: true });
+  requestAnimationFrame(() => syncPanelMount({ force: true }));
+  setTimeout(() => syncPanelMount({ force: true }), 200);
+}
+
+function ensurePanelMounted() {
+  if (!panel) return;
+  removeStaleHosts();
+  panel.ensureMounted();
+  syncPanelMount();
+}
+
+function syncPanelMount({ force = false } = {}) {
+  if (!panel) return;
+  panel.setMountContainer(hostContainer(), { force });
+}
+
+function hostContainer() {
+  return getFullscreenElement() ?? (document.body ?? document.documentElement);
+}
+
+function getFullscreenElement() {
+  const apiElement =
+    document.fullscreenElement || document.webkitFullscreenElement || null;
+  if (isUsableFullscreenElement(apiElement)) return apiElement;
+  if (apiElement instanceof HTMLVideoElement) return null;
+
+  const player = document.querySelector(
+    "#movie_player.ytp-fullscreen, .html5-video-player.ytp-fullscreen, ytd-player.ytp-fullscreen",
+  );
+  return isUsableFullscreenElement(player) ? player : null;
+}
+
+function isUsableFullscreenElement(element) {
+  return Boolean(
+    element &&
+      element.isConnected &&
+      element !== document.body &&
+      element !== document.documentElement &&
+      !(element instanceof HTMLVideoElement),
+  );
+}
+
+function removeStaleHosts() {
+  for (const node of document.querySelectorAll("lecture-notes-host")) {
+    if (node === panel?.getHost()) continue;
+    node.remove();
+  }
+}
+
+function isMiniplayerActive() {
+  return Boolean(
+    document.querySelector(
+      "ytd-miniplayer[active], ytd-app[miniplayer-active], " +
+        "#movie_player.ytp-miniplayer, .html5-video-player.ytp-miniplayer",
+    ),
+  );
 }
 
 function whenBodyReady(callback) {
@@ -70,7 +145,8 @@ function scheduleRefresh(delay = 0) {
 
 async function refresh() {
   const info = getVideoInfo();
-  if (!info) {
+  lastMiniplayerState = isMiniplayerActive();
+  if (!info || lastMiniplayerState) {
     void panel?.flush();
     panel?.setVisible(false);
     return;
@@ -81,12 +157,14 @@ async function refresh() {
 
   // The URL may have changed while the panel was being created.
   const latest = getVideoInfo();
-  if (!latest) {
+  lastMiniplayerState = isMiniplayerActive();
+  if (!latest || lastMiniplayerState) {
     void panel.flush();
     panel.setVisible(false);
     return;
   }
 
+  syncPanelMount();
   panel.setVisible(true);
   if (currentVideoId !== latest.id) {
     titleAttempts = 0;
@@ -108,6 +186,7 @@ async function ensurePanel() {
         const created = new NotesPanel();
         await created.mount();
         panel = created;
+        syncPanelMount();
         return created;
       } catch (error) {
         console.error(LOG, "Could not create the notes panel", error);
@@ -122,7 +201,7 @@ async function ensurePanel() {
 
 async function handleToggle() {
   const info = getVideoInfo();
-  if (!info) return;
+  if (!info || isMiniplayerActive()) return;
 
   const created = await ensurePanel();
   if (!created) return;
