@@ -66,3 +66,11 @@ test("non-boolean open/minimized values use defaults", () => {
   assert.equal(settings.open, DEFAULT_SETTINGS.open);
   assert.equal(settings.minimized, DEFAULT_SETTINGS.minimized);
 });
+
+test("the saved export format is restricted to supported formats", () => {
+  assert.equal(normalizeSettings({ saveFormat: "doc" }).saveFormat, "doc");
+  assert.equal(
+    normalizeSettings({ saveFormat: "exe" }).saveFormat,
+    DEFAULT_SETTINGS.saveFormat,
+  );
+});

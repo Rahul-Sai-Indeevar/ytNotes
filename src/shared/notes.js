@@ -1,4 +1,9 @@
 import { api, callApi } from "./browser.js";
+import {
+  htmlToPlainText,
+  plainTextToHtml,
+  sanitizeHtml,
+} from "./rich-text.js";
 
 export const NOTE_PREFIX = "ytn:v1:note:";
 
@@ -34,7 +39,17 @@ export async function listNotes() {
 export function normalizeNote(raw, videoId) {
   if (!raw || typeof raw !== "object") return null;
   const now = Date.now();
-  const content = typeof raw.content === "string" ? raw.content : "";
+  const storedHtml = typeof raw.html === "string" ? sanitizeHtml(raw.html) : "";
+  const content =
+    typeof raw.content === "string"
+      ? raw.content
+      : storedHtml
+        ? htmlToPlainText(storedHtml)
+        : "";
+  const html =
+    storedHtml && htmlToPlainText(storedHtml).trim()
+      ? storedHtml
+      : plainTextToHtml(content);
   const createdAt = finiteOr(raw.createdAt, now);
   return {
     videoId: typeof raw.videoId === "string" && raw.videoId ? raw.videoId : videoId,
@@ -42,6 +57,7 @@ export function normalizeNote(raw, videoId) {
     channel: typeof raw.channel === "string" ? raw.channel : "",
     url: typeof raw.url === "string" ? raw.url : "",
     content,
+    html,
     createdAt,
     updatedAt: finiteOr(raw.updatedAt, createdAt),
     lastExportedAt: Number.isFinite(raw.lastExportedAt)

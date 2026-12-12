@@ -1,7 +1,22 @@
 import panelCss from "./panel.css";
 import { api, isExtensionContextValid } from "../shared/browser.js";
-import { buildExport, hashContent } from "../shared/export.js";
+import {
+  EXPORT_FORMATS,
+  buildExport,
+  exportBaseName,
+  formatInfo,
+  hashContent,
+  normalizeFormat,
+} from "../shared/export.js";
 import { deleteNote, loadNote, noteKey, saveNote } from "../shared/notes.js";
+import {
+  HIGHLIGHT_COLORS,
+  HIGHLIGHT_LABELS,
+  htmlToPlainText,
+  noteToHtml,
+  plainTextToHtml,
+  sanitizeHtml,
+} from "../shared/rich-text.js";
 import {
   HEADER_HEIGHT,
   MARGIN,
@@ -50,6 +65,7 @@ export class NotesPanel {
     this.note = null;
     this.dirty = false;
     this.lastSavedContent = "";
+    this.lastSavedHtml = "";
     this.saveTimer = null;
     this.maxWaitTimer = null;
     this.writeChain = Promise.resolve();
@@ -62,6 +78,7 @@ export class NotesPanel {
     this.dialogEl = null;
     this.dialogResolver = null;
     this.dialogReturnFocus = null;
+    this.savedRange = null;
     this.onStorageChanged = (changes, areaName) =>
       this.handleStorageChanged(changes, areaName);
   }
@@ -133,6 +150,39 @@ export class NotesPanel {
 
     actions.append(minimize, save, copy, clear, close);
     header.append(grip, title, actions);
+
+    const formatBar = el("div", { class: "ytn-format" });
+    const formatLabel = el("span", {
+      class: "ytn-format-label",
+      "aria-hidden": "true",
+    });
+    formatLabel.textContent = "Highlight";
+    formatBar.append(formatLabel);
+    for (const [color, value] of Object.entries(HIGHLIGHT_COLORS)) {
+      const swatch = el("button", {
+        class: "ytn-swatch",
+        type: "button",
+        "data-color": color,
+        title: `${HIGHLIGHT_LABELS[color]} highlight`,
+        "aria-label": `${HIGHLIGHT_LABELS[color]} highlight`,
+      });
+      swatch.style.backgroundColor = value;
+      swatch.addEventListener("pointerdown", (event) => event.preventDefault());
+      swatch.addEventListener("click", () => this.applyHighlight(color));
+      formatBar.append(swatch);
+    }
+    const clearSwatch = el("button", {
+      class: "ytn-swatch ytn-swatch-clear",
+      type: "button",
+      "data-color": "none",
+      title: "Remove highlight",
+      "aria-label": "Remove highlight",
+    });
+    clearSwatch.textContent = "×";
+    clearSwatch.addEventListener("pointerdown", (event) => event.preventDefault());
+    clearSwatch.addEventListener("click", () => this.clearHighlight());
+    formatBar.append(clearSwatch);
+    this.formatBar = formatBar;
 
     const editor = el("div", { class: "ytn-editor" });
     const slot = document.createElement("slot");
@@ -236,8 +286,9 @@ export class NotesPanel {
       id: "ytn-dialog-title",
     });
     const dialogMessage = el("p", { class: "ytn-dialog-message" });
+    const dialogBody = el("div", { class: "ytn-dialog-body" });
     const dialogActions = el("div", { class: "ytn-dialog-actions" });
-    dialog.append(dialogTitle, dialogMessage, dialogActions);
+    dialog.append(dialogTitle, dialogMessage, dialogBody, dialogActions);
     dialogBackdrop.append(dialog);
     dialogBackdrop.addEventListener("click", (event) => {
       if (event.target === dialogBackdrop) this.resolveDialog("cancel");
@@ -245,20 +296,26 @@ export class NotesPanel {
     this.dialogEl = dialogBackdrop;
     this.dialogTitleEl = dialogTitle;
     this.dialogMessageEl = dialogMessage;
+    this.dialogBodyEl = dialogBody;
     this.dialogActionsEl = dialogActions;
 
     shadow.append(style, panel, launcher, dialogBackdrop);
 
-    const textarea = document.createElement("textarea");
-    textarea.className = "ytn-textarea";
-    textarea.setAttribute("aria-label", "Lecture notes");
-    textarea.setAttribute("autocomplete", "off");
-    textarea.setAttribute("autocapitalize", "off");
-    textarea.setAttribute("spellcheck", "true");
-    textarea.dir = "auto";
-    applyTextareaStyles(textarea, this.settings.fontSize);
-    this.textarea = textarea;
-    host.appendChild(textarea);
+    panel.insertBefore(formatBar, editor);
+
+    const notesEditor = document.createElement("div");
+    notesEditor.className = "ytn-editor-input";
+    notesEditor.setAttribute("contenteditable", "true");
+    notesEditor.setAttribute("role", "textbox");
+    notesEditor.setAttribute("aria-multiline", "true");
+    notesEditor.setAttribute("aria-label", "Lecture notes");
+    notesEditor.setAttribute("autocomplete", "off");
+    notesEditor.setAttribute("autocapitalize", "off");
+    notesEditor.setAttribute("spellcheck", "true");
+    notesEditor.dir = "auto";
+    applyEditorStyles(notesEditor, this.settings.fontSize);
+    this.editor = notesEditor;
+    host.appendChild(notesEditor);
 
     (document.body ?? document.documentElement).appendChild(host);
     this.updateFromInput();
@@ -267,9 +324,17 @@ export class NotesPanel {
   attachEvents() {
     const { signal } = this.abort;
 
-    this.textarea.addEventListener("input", () => this.handleInput(), {
+    this.editor.addEventListener("input", () => this.handleInput(), {
       signal,
     });
+    this.editor.addEventListener("paste", (event) => this.handlePaste(event), {
+      signal,
+    });
+    document.addEventListener(
+      "selectionchange",
+      () => this.rememberSelection(),
+      { signal },
+    );
 
     this.header.addEventListener("pointerdown", (event) => this.startDrag(event), {
       signal,
@@ -344,6 +409,9 @@ export class NotesPanel {
       "contextmenu",
       "touchstart",
       "touchend",
+      "paste",
+      "cut",
+      "copy",
     ]) {
       this.host.addEventListener(
         type,
@@ -584,17 +652,130 @@ export class NotesPanel {
     }, 220);
   }
 
+  editorSnapshot() {
+    const html = sanitizeHtml(this.editor?.innerHTML ?? "");
+    return { html, text: htmlToPlainText(html) };
+  }
+
   updateFromInput() {
-    if (!this.textarea) return;
-    const value = this.textarea.value;
-    if (this.placeholder) this.placeholder.hidden = value.length > 0;
-    const trimmed = value.trim();
+    if (!this.editor) return;
+    const { text } = this.editorSnapshot();
+    if (this.placeholder) this.placeholder.hidden = text.length > 0;
+    const trimmed = text.trim();
     const words = trimmed ? trimmed.split(/\s+/).length : 0;
     if (this.countEl) {
       this.countEl.textContent = `${words} ${plural(words, "word")} · ${
-        value.length
-      } ${plural(value.length, "char")}`;
+        text.length
+      } ${plural(text.length, "char")}`;
     }
+  }
+
+  setEditorHtml(html) {
+    if (!this.editor) return;
+    const safe = sanitizeHtml(html);
+    const parsed = new DOMParser().parseFromString(safe, "text/html");
+    const nodes = Array.from(parsed.body.childNodes, (node) =>
+      document.importNode(node, true),
+    );
+    this.editor.replaceChildren(...nodes);
+    this.savedRange = null;
+    this.updateFromInput();
+  }
+
+  handlePaste(event) {
+    const text = event.clipboardData?.getData("text/plain");
+    if (text == null) return;
+    event.preventDefault();
+    this.insertPlainText(text);
+  }
+
+  insertPlainText(text) {
+    const selection = window.getSelection();
+    const range = selection?.rangeCount
+      ? selection.getRangeAt(0)
+      : this.savedRange;
+    if (!selection || !range || !this.editor?.contains(range.commonAncestorContainer)) {
+      return;
+    }
+    eventlessInsert(range, text);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    this.handleInput();
+  }
+
+  rememberSelection() {
+    const selection = window.getSelection();
+    if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
+      return;
+    }
+    const range = selection.getRangeAt(0);
+    if (this.editor?.contains(range.commonAncestorContainer)) {
+      this.savedRange = range.cloneRange();
+    }
+  }
+
+  applyHighlight(color) {
+    if (!HIGHLIGHT_COLORS[color]) return;
+    const range = this.selectedEditorRange();
+    if (!range) {
+      this.setStatus("Select some text to highlight");
+      return;
+    }
+
+    const fragment = range.extractContents();
+    unwrapHighlights(fragment);
+    const mark = document.createElement("mark");
+    mark.dataset.ytnColor = color;
+    mark.style.backgroundColor = HIGHLIGHT_COLORS[color];
+    mark.style.color = "#111820";
+    mark.append(fragment);
+    range.insertNode(mark);
+    unwrapAncestorMarks(mark, this.editor);
+
+    const after = document.createRange();
+    after.setStartAfter(mark);
+    after.collapse(true);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(after);
+    this.savedRange = null;
+    this.handleInput();
+    this.setStatus(`${HIGHLIGHT_LABELS[color]} highlight applied`);
+    this.focusEditor();
+  }
+
+  clearHighlight() {
+    const range = this.selectedEditorRange();
+    if (!range) {
+      this.setStatus("Select highlighted text first");
+      return;
+    }
+
+    removeMarksInRange(this.editor, range);
+    this.savedRange = null;
+    this.handleInput();
+    this.setStatus("Highlight removed");
+    this.focusEditor();
+  }
+
+  selectedEditorRange() {
+    const selection = window.getSelection();
+    let range = null;
+    if (selection?.rangeCount) {
+      const candidate = selection.getRangeAt(0);
+      if (
+        !candidate.collapsed &&
+        this.editor?.contains(candidate.commonAncestorContainer)
+      ) {
+        range = candidate;
+      }
+    }
+    if (!range && this.savedRange && !this.savedRange.collapsed) {
+      if (this.editor?.contains(this.savedRange.commonAncestorContainer)) {
+        range = this.savedRange;
+      }
+    }
+    return range;
   }
 
   setStatus(text) {
@@ -623,28 +804,30 @@ export class NotesPanel {
     this.videoUrl = url || location.href;
     this.note = null;
     this.lastSavedContent = "";
+    this.lastSavedHtml = "";
     this.exportedHash = "";
     this.dirty = false;
     this.hideConflict();
     this.hideUndo();
     this.updateTitle();
-    if (this.textarea) {
-      this.textarea.value = "";
-      this.updateFromInput();
-    }
+    this.setEditorHtml("");
     this.setStatus("Loading draft…");
 
     try {
       const note = await loadNote(id);
       if (token !== this.loadToken || this.videoId !== id) return;
       if (note) {
+        const html = noteToHtml(note);
         this.note = note;
         this.exportedHash = note.lastExportedHash || "";
-        this.textarea.value = note.content;
-        this.lastSavedContent = note.content;
+        this.setEditorHtml(html);
+        this.lastSavedHtml = sanitizeHtml(html);
+        this.lastSavedContent = htmlToPlainText(html);
         this.dirty = false;
         this.updateFromInput();
-        this.setStatus(note.content.trim() ? "Draft restored" : "New draft");
+        this.setStatus(
+          this.lastSavedContent.trim() ? "Draft restored" : "New draft",
+        );
       } else {
         this.setStatus("New draft");
       }
@@ -694,11 +877,12 @@ export class NotesPanel {
     this.maxWaitTimer = null;
 
     const id = this.videoId;
-    if (!id || !this.textarea || this.conflictActive) return;
-    const content = this.textarea.value;
+    if (!id || !this.editor || this.conflictActive) return;
+    const snapshot = this.editorSnapshot();
+    const { html, text: content } = snapshot;
 
     if (!content.trim()) {
-      if (!this.note && !this.lastSavedContent) {
+      if (!this.note && !this.lastSavedHtml) {
         this.dirty = false;
         this.setStatus("New draft");
         return;
@@ -712,7 +896,8 @@ export class NotesPanel {
           if (this.videoId !== id) return;
           this.note = null;
           this.lastSavedContent = "";
-          if (this.textarea?.value === "") {
+          this.lastSavedHtml = "";
+          if (this.editorSnapshot().text === "") {
             this.dirty = false;
             this.setStatus("Empty draft removed");
           }
@@ -730,7 +915,7 @@ export class NotesPanel {
       return;
     }
 
-    if (content === this.lastSavedContent && this.note) {
+    if (html === this.lastSavedHtml && this.note) {
       this.dirty = false;
       this.setStatus("Saved locally");
       return;
@@ -743,6 +928,7 @@ export class NotesPanel {
       channel: this.note?.channel || "",
       url: this.videoUrl || this.note?.url || location.href,
       content,
+      html,
       createdAt: this.note?.createdAt ?? now,
       updatedAt: now,
       lastExportedAt: this.note?.lastExportedAt ?? null,
@@ -759,7 +945,8 @@ export class NotesPanel {
         if (this.videoId !== id) return;
         this.note = note;
         this.lastSavedContent = content;
-        if (this.textarea.value === content) {
+        this.lastSavedHtml = html;
+        if (this.editorSnapshot().html === html) {
           this.dirty = false;
           this.setStatus("Saved locally");
         }
@@ -782,24 +969,26 @@ export class NotesPanel {
     if (!this.videoId || !(noteKey(this.videoId) in changes)) return;
 
     const newValue = changes[noteKey(this.videoId)].newValue;
-    const newContent =
-      typeof newValue?.content === "string" ? newValue.content : "";
+    const newHtml = sanitizeHtml(noteToHtml(newValue));
+    const newContent = htmlToPlainText(newHtml);
 
     if (
-      newContent === this.lastSavedContent &&
+      newHtml === this.lastSavedHtml &&
       (newValue?.updatedAt ?? null) === (this.note?.updatedAt ?? null)
     ) {
       return;
     }
 
-    if (this.textarea && newContent === this.textarea.value) {
+    const current = this.editorSnapshot();
+    if (current.html === newHtml) {
       this.note = newValue ?? null;
+      this.lastSavedHtml = newHtml;
       this.lastSavedContent = newContent;
       this.exportedHash = newValue?.lastExportedHash || "";
       return;
     }
 
-    if (this.dirty || this.textarea?.value !== this.lastSavedContent) {
+    if (this.dirty || current.html !== this.lastSavedHtml) {
       this.showConflict(newValue);
       return;
     }
@@ -838,13 +1027,12 @@ export class NotesPanel {
   }
 
   applyExternalNote(note) {
+    const html = noteToHtml(note);
     this.note = note ?? null;
     this.exportedHash = note?.lastExportedHash || "";
-    this.lastSavedContent = note?.content ?? "";
-    if (this.textarea) {
-      this.textarea.value = note?.content ?? "";
-      this.updateFromInput();
-    }
+    this.lastSavedHtml = sanitizeHtml(html);
+    this.lastSavedContent = htmlToPlainText(html);
+    this.setEditorHtml(html);
     this.dirty = false;
     this.setStatus(
       note ? "Synced from another tab" : "Draft deleted in another tab",
@@ -879,7 +1067,7 @@ export class NotesPanel {
       this.close();
       return;
     }
-    const action = await this.showDialog({
+    const result = await this.showDialog({
       title: "Close notes?",
       message:
         "Your draft is saved locally. Download a copy before closing the panel?",
@@ -889,19 +1077,19 @@ export class NotesPanel {
         { id: "cancel", label: "Cancel", cancel: true },
       ],
     });
-    if (action === "download") {
+    if (result.action === "download") {
       const saved = await this.save();
       if (saved) this.close();
-    } else if (action === "close") {
+    } else if (result.action === "close") {
       this.close();
     }
   }
 
   needsExportPrompt() {
-    const content = this.textarea?.value ?? "";
-    if (!content.trim()) return false;
+    const { html, text } = this.editorSnapshot();
+    if (!text.trim()) return false;
     const exported = this.note?.lastExportedHash || this.exportedHash || "";
-    return hashContent(content) !== exported;
+    return hashContent(html) !== exported;
   }
 
   close() {
@@ -936,13 +1124,24 @@ export class NotesPanel {
     return Boolean(this.dialogResolver);
   }
 
-  showDialog({ title, message, actions }) {
+  showDialog({
+    title,
+    message,
+    actions,
+    content = null,
+    onAction = null,
+    initialFocus = null,
+  }) {
     if (this.dialogResolver) this.resolveDialog("cancel");
-    if (!this.dialogEl) return Promise.resolve("cancel");
+    if (!this.dialogEl) return Promise.resolve({ action: "cancel", value: null });
 
     this.dialogReturnFocus = this.shadow?.activeElement ?? document.activeElement;
     this.dialogTitleEl.textContent = title;
     this.dialogMessageEl.textContent = message;
+    this.dialogMessageEl.hidden = !message;
+    this.dialogBodyEl.replaceChildren();
+    if (content) this.dialogBodyEl.append(content);
+    this.dialogBodyEl.hidden = !content;
     this.dialogActionsEl.replaceChildren();
 
     for (const action of actions) {
@@ -954,7 +1153,10 @@ export class NotesPanel {
       if (action.danger) button.classList.add("is-danger");
       if (action.cancel) button.classList.add("is-cancel");
       button.textContent = action.label;
-      button.addEventListener("click", () => this.resolveDialog(action.id));
+      button.addEventListener("click", () => {
+        const value = onAction?.(action.id) ?? null;
+        this.resolveDialog(action.id, value);
+      });
       this.dialogActionsEl.append(button);
     }
 
@@ -962,20 +1164,27 @@ export class NotesPanel {
     const primary =
       this.dialogActionsEl.querySelector(".is-primary") ??
       this.dialogActionsEl.querySelector("button");
-    requestAnimationFrame(() => primary?.focus({ preventScroll: true }));
+    const requested = initialFocus
+      ? this.dialogBodyEl.querySelector(initialFocus)
+      : null;
+    requestAnimationFrame(() =>
+      (requested ?? primary)?.focus({ preventScroll: true }),
+    );
 
     return new Promise((resolve) => {
       this.dialogResolver = resolve;
     });
   }
 
-  resolveDialog(action) {
+  resolveDialog(action, value = null) {
     if (!this.dialogResolver) return;
     const resolve = this.dialogResolver;
     this.dialogResolver = null;
     this.dialogEl.hidden = true;
     this.dialogActionsEl.replaceChildren();
-    resolve(action);
+    this.dialogBodyEl.replaceChildren();
+    this.dialogBodyEl.hidden = true;
+    resolve({ action, value });
 
     const returnFocus = this.dialogReturnFocus;
     this.dialogReturnFocus = null;
@@ -989,7 +1198,7 @@ export class NotesPanel {
   }
 
   focusEditor() {
-    this.textarea?.focus({ preventScroll: true });
+    this.editor?.focus({ preventScroll: true });
   }
 
   blurEditor() {
@@ -1001,13 +1210,18 @@ export class NotesPanel {
   }
 
   async save() {
-    const text = this.textarea?.value ?? "";
-    if (!text.trim()) {
+    const snapshot = this.editorSnapshot();
+    if (!snapshot.text.trim()) {
       this.setStatus("Nothing to download");
       return false;
     }
 
     await this.flush();
+    const choice = await this.showExportDialog();
+    if (choice.action !== "download") return false;
+
+    const current = this.editorSnapshot();
+    const format = normalizeFormat(choice.value?.format);
     const exportedAt = Date.now();
     const exported = buildExport(
       {
@@ -1015,13 +1229,15 @@ export class NotesPanel {
         title: this.videoTitle || this.note?.title || "",
         channel: this.note?.channel || "",
         url: this.videoUrl || this.note?.url || location.href,
-        content: text,
+        content: current.text,
+        html: current.html,
       },
-      this.settings.saveFormat || "md",
+      format,
       exportedAt,
+      { filename: choice.value?.filename },
     );
     this.download(exported);
-    await this.markExported(text, exportedAt);
+    await this.markExported(current.html, exportedAt);
     this.setStatus(`Downloaded ${exported.extension.toUpperCase()}`);
     setTimeout(
       () => this.setStatus(this.dirty ? "Unsaved changes" : "Saved locally"),
@@ -1030,44 +1246,129 @@ export class NotesPanel {
     return true;
   }
 
+  async showExportDialog() {
+    const format = normalizeFormat(this.settings.saveFormat);
+    const baseName = exportBaseName(
+      {
+        videoId: this.videoId || "video",
+        title: this.videoTitle || this.note?.title || "",
+      },
+      Date.now(),
+    );
+
+    const form = el("div", { class: "ytn-export-form" });
+    const formatField = el("label", { class: "ytn-field" });
+    formatField.append(el("span", { class: "ytn-field-label" }));
+    formatField.firstElementChild.textContent = "Format";
+    const formatSelect = document.createElement("select");
+    formatSelect.className = "ytn-export-format";
+    formatSelect.setAttribute("aria-label", "Download format");
+    for (const item of EXPORT_FORMATS) {
+      const option = document.createElement("option");
+      option.value = item.id;
+      option.textContent = item.label;
+      formatSelect.append(option);
+    }
+    formatSelect.value = format;
+    formatField.append(formatSelect);
+
+    const nameField = el("label", { class: "ytn-field" });
+    nameField.append(el("span", { class: "ytn-field-label" }));
+    nameField.firstElementChild.textContent = "File name";
+    const nameInput = document.createElement("input");
+    nameInput.type = "text";
+    nameInput.className = "ytn-export-name";
+    nameInput.setAttribute("aria-label", "File name");
+    nameInput.setAttribute("autocomplete", "off");
+    nameInput.spellcheck = false;
+    nameInput.value = baseName;
+    nameField.append(nameInput);
+
+    const hint = el("span", { class: "ytn-field-hint" });
+    const updateHint = () => {
+      hint.textContent = `Extension: .${formatInfo(formatSelect.value).extension}`;
+    };
+    updateHint();
+
+    let nameEdited = false;
+    nameInput.addEventListener("input", () => {
+      nameEdited = nameInput.value.trim() !== baseName;
+    });
+    formatSelect.addEventListener("change", () => {
+      const selected = normalizeFormat(formatSelect.value);
+      this.settings.saveFormat = selected;
+      this.persist({ saveFormat: selected });
+      if (!nameEdited) nameInput.value = baseName;
+      updateHint();
+    });
+    nameInput.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter") return;
+      event.preventDefault();
+      this.dialogActionsEl
+        ?.querySelector('.ytn-dialog-button[data-action="download"]')
+        ?.click();
+    });
+
+    form.append(formatField, nameField, hint);
+
+    return this.showDialog({
+      title: "Download notes",
+      message: "Choose a format and file name for this draft.",
+      content: form,
+      initialFocus: ".ytn-export-name",
+      actions: [
+        { id: "download", label: "Download", primary: true },
+        { id: "cancel", label: "Cancel", cancel: true },
+      ],
+      onAction: (action) =>
+        action === "download"
+          ? {
+              format: normalizeFormat(formatSelect.value),
+              filename: nameInput.value,
+            }
+          : null,
+    });
+  }
+
   async copy() {
-    const text = this.textarea?.value ?? "";
-    if (!text.trim()) {
+    const snapshot = this.editorSnapshot();
+    if (!snapshot.text.trim()) {
       this.setStatus("Nothing to copy");
       return false;
     }
 
     await this.flush();
-    const exported = buildExport(
-      {
-        videoId: this.videoId,
-        title: this.videoTitle || this.note?.title || "",
-        channel: this.note?.channel || "",
-        url: this.videoUrl || this.note?.url || location.href,
-        content: text,
-      },
-      "md",
-      Date.now(),
-    );
+    const current = this.editorSnapshot();
+    const text = current.text;
+    const html = current.html || plainTextToHtml(text);
+    const clipboardHtml = `<!doctype html><html><body>${html}</body></html>`;
 
     let copied = false;
     try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(exported.content);
+      if (navigator.clipboard?.write && typeof ClipboardItem !== "undefined") {
+        await navigator.clipboard.write([
+          new ClipboardItem({
+            "text/plain": new Blob([text], { type: "text/plain" }),
+            "text/html": new Blob([clipboardHtml], { type: "text/html" }),
+          }),
+        ]);
+        copied = true;
+      } else if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
         copied = true;
       }
     } catch {
       // Fall through to the selection-based copy path.
     }
-    if (!copied) copied = this.copyFallback(exported.content);
+    if (!copied) copied = this.copyFallback(text);
 
     if (!copied) {
       this.setStatus("Could not copy");
       return false;
     }
 
-    await this.markExported(text, Date.now());
-    this.setStatus("Copied to clipboard");
+    await this.markExported(current.html, Date.now());
+    this.setStatus("Copied notes to clipboard");
     setTimeout(
       () => this.setStatus(this.dirty ? "Unsaved changes" : "Saved locally"),
       2500,
@@ -1134,8 +1435,8 @@ export class NotesPanel {
   }
 
   async requestClear() {
-    if (!this.textarea?.value) return;
-    const action = await this.showDialog({
+    if (!this.editorSnapshot().text) return;
+    const result = await this.showDialog({
       title: "Clear notes?",
       message:
         "This removes the saved draft for this video. You can undo for 8 seconds.",
@@ -1144,21 +1445,20 @@ export class NotesPanel {
         { id: "cancel", label: "Cancel", cancel: true },
       ],
     });
-    if (action === "clear") this.performClear();
+    if (result.action === "clear") this.performClear();
   }
 
   performClear() {
-    const value = this.textarea?.value ?? "";
-    if (!value) return;
+    const { html, text } = this.editorSnapshot();
+    if (!text) return;
 
-    this.undoClear = value;
+    this.undoClear = html;
     clearTimeout(this.undoTimer);
     if (this.undoEl) this.undoEl.hidden = false;
     this.undoTimer = setTimeout(() => this.hideUndo(), 8000);
 
-    this.textarea.value = "";
+    this.setEditorHtml("");
     this.dirty = true;
-    this.updateFromInput();
     this.focusEditor();
     this.setStatus("Cleared");
     void this.flush();
@@ -1173,11 +1473,10 @@ export class NotesPanel {
 
   undoClearAction() {
     if (this.undoClear == null) return;
-    const content = this.undoClear;
+    const html = this.undoClear;
     this.hideUndo();
-    this.textarea.value = content;
+    this.setEditorHtml(html);
     this.dirty = true;
-    this.updateFromInput();
     this.setStatus("Restored");
     this.scheduleSave();
     this.focusEditor();
@@ -1250,8 +1549,8 @@ export class NotesPanel {
     return this.host;
   }
 
-  getTextarea() {
-    return this.textarea;
+  getEditor() {
+    return this.editor;
   }
 
   destroy() {
@@ -1269,13 +1568,13 @@ export class NotesPanel {
     this.host?.remove();
     this.host = null;
     this.shadow = null;
-    this.textarea = null;
+    this.editor = null;
     this.panel = null;
     this.launcher = null;
   }
 }
 
-function applyTextareaStyles(textarea, fontSize) {
+function applyEditorStyles(editor, fontSize) {
   const styles = {
     position: "absolute",
     inset: "0",
@@ -1303,10 +1602,62 @@ function applyTextareaStyles(textarea, fontSize) {
     "caret-color": "#ff6b63",
     "color-scheme": "dark",
     "white-space": "pre-wrap",
+    "word-break": "break-word",
+    cursor: "text",
+    "user-select": "text",
   };
 
   for (const [property, value] of Object.entries(styles)) {
-    textarea.style.setProperty(property, value, "important");
+    editor.style.setProperty(property, value, "important");
+  }
+}
+
+function eventlessInsert(range, text) {
+  const lines = String(text ?? "").replace(/\r\n?/g, "\n").split("\n");
+  const fragment = document.createDocumentFragment();
+  for (let index = 0; index < lines.length; index += 1) {
+    if (index > 0) fragment.append(document.createElement("br"));
+    if (lines[index]) fragment.append(document.createTextNode(lines[index]));
+  }
+  const last = fragment.lastChild;
+  range.deleteContents();
+  range.insertNode(fragment);
+  if (last) {
+    range.setStartAfter(last);
+    range.collapse(true);
+  }
+}
+
+function unwrapHighlights(root) {
+  const marks = [];
+  if (root?.nodeType === Node.ELEMENT_NODE && root.matches?.("mark")) {
+    marks.push(root);
+  }
+  marks.push(...(root?.querySelectorAll?.("mark") ?? []));
+  for (const mark of marks) {
+    mark.replaceWith(...mark.childNodes);
+  }
+}
+
+function unwrapAncestorMarks(node, root) {
+  let parent = node.parentElement;
+  while (parent && parent !== root) {
+    if (parent.matches?.("mark")) {
+      parent.replaceWith(...parent.childNodes);
+    }
+    parent = node.parentElement;
+  }
+}
+
+function removeMarksInRange(root, range) {
+  for (const mark of root?.querySelectorAll?.("mark") ?? []) {
+    try {
+      if (range.intersectsNode(mark)) {
+        mark.replaceWith(...mark.childNodes);
+      }
+    } catch {
+      // A stale range can become invalid after a DOM mutation; skip it.
+    }
   }
 }
 

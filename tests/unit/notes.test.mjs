@@ -55,12 +55,33 @@ test("normalizeNote fills defaults and keeps content", () => {
   assert.equal(note.videoId, "abcdefghijk");
   assert.equal(note.title, "Lecture");
   assert.equal(note.content, "F = ma");
+  assert.equal(note.html, "F = ma");
   assert.equal(note.createdAt, 100);
   assert.equal(note.updatedAt, 200);
   assert.equal(note.lastExportedAt, null);
   assert.equal(note.lastExportedHash, null);
   assert.equal(note.channel, "");
   assert.equal(note.url, "");
+});
+
+test("normalizeNote migrates plain text and keeps safe highlights", () => {
+  const migrated = normalizeNote(
+    { content: "line one\nline two" },
+    "abcdefghijk",
+  );
+  assert.equal(migrated.html, "line one<br>line two");
+
+  const highlighted = normalizeNote(
+    {
+      content: "important",
+      html: '<script>bad()</script><mark data-ytn-color="pink" onclick="bad()">important</mark>',
+    },
+    "abcdefghijk",
+  );
+  assert.equal(
+    highlighted.html,
+    '<mark data-ytn-color="pink" style="background-color: #ffc2d9; color: #111820;">important</mark>',
+  );
 });
 
 test("normalizeNote rejects non-objects and repairs bad fields", () => {

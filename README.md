@@ -2,7 +2,7 @@
 
 A cross-browser extension that puts a translucent, resizable notes panel directly on YouTube lecture pages. Notes autosave per video as a draft, can be exported as a file, and typing in the panel does not trigger YouTube's Space/K/J/L/arrow-key shortcuts.
 
-> **Status: Phase 4 complete (v0.4.0).** The panel shell, keyboard firewall, per-video draft autosave, draft restore, conflict detection, Markdown/TXT export, clipboard copy, clear-and-undo, custom close/clear dialogs and export-aware close prompting are working. Fullscreen handling, the notes library and cross-browser QA are the next phases.
+> **Status: Phase 4.5 complete (v0.5.0).** The panel shell, keyboard firewall, per-video draft autosave, draft restore, conflict detection, Markdown/TXT/Word-compatible/HTML export with a format-and-filename dialog, notes-only clipboard copy, colored sentence highlights, clear-and-undo, custom close/clear dialogs and export-aware close prompting are working. Fullscreen handling, the notes library and cross-browser QA are the next phases.
 
 > Not affiliated with, endorsed by, or sponsored by YouTube or Google.
 
@@ -35,10 +35,13 @@ A cross-browser extension that puts a translucent, resizable notes panel directl
 - Translucent background with a blur effect and an opaque fallback.
 - Resizable and draggable; remembers its position and size.
 - Minimizable to a small header; reopenable from a launcher tab.
-- Save the current notes as a Markdown or plain-text file, or copy them to the clipboard.
+- Save the current notes as Markdown, plain text, a Word-compatible document or a self-contained HTML page.
+- Choose the download format and edit the file name in the download dialog.
+- Copy only the notes to the clipboard, with no title/URL/timestamp metadata. Rich destinations receive the colored highlights; plain-text destinations receive the notes text.
+- Highlight selected sentences in yellow, pink, blue or green, and remove a highlight without clearing the text.
 - Close button that asks whether to download a copy before closing.
 - Clear button with a confirmation dialog and a short undo window.
-- Notes autosaved per video in the browser's extension storage, so returning to a lecture days later restores the draft.
+- Notes autosaved per video in the browser's extension storage, so returning to a lecture days later restores the draft and its highlights.
 - Typing in the panel must not pause/seek the video or trigger any YouTube shortcut.
 
 ### Optional (v1.1)
@@ -62,10 +65,10 @@ A cross-browser extension that puts a translucent, resizable notes panel directl
 | Phase | Description | Status |
 |---|---|---|
 | 0 | Keyboard spike, repo scaffold, build, manifests, icons, smoke test | **Complete** |
-| 1 | Real panel UI: shadow DOM, light-DOM textarea, drag, resize, minimize, translucency | **Complete** |
+| 1 | Real panel UI: shadow DOM, light-DOM editor, drag, resize, minimize, translucency | **Complete** |
 | 2 | Per-video storage, autosave, draft restore, save queue, quota handling | **Complete** |
 | 3 | Keyboard/mouse firewall on real YouTube | Firewall built; live matrix pending |
-| 4 | Markdown/TXT export, clipboard, clear/undo, close dialog | **Complete** |
+| 4 | Rich editor, colored highlights, MD/TXT/DOC/HTML export dialog, notes-only clipboard, clear/undo, close dialog | **Complete** |
 | 5 | SPA navigation, fullscreen, ads/live/playlist hardening | SPA/draft switching done; fullscreen and edge cases pending |
 | 6 | Background action/command, options page, notes library, import/export | Toolbar/commands done; library/import pending |
 | 7 | Cross-browser QA, packaging, store assets | Not started |
@@ -83,7 +86,7 @@ A cross-browser extension that puts a translucent, resizable notes panel directl
 
 ### Phase 1 deliverables
 
-- Real panel host with shadow-DOM chrome and a slotted, light-DOM `<textarea>`.
+- Real panel host with shadow-DOM chrome and a slotted, light-DOM editor. Phase 4.5 upgraded the original `<textarea>` to a contenteditable editor to support colored highlights.
 - Header toolbar: minimize, basic TXT download, clear, close.
 - Drag by the header, corner resize, viewport clamping and minimum/maximum sizes.
 - Minimize/restore and a closed-state launcher tab on the right edge.
@@ -111,8 +114,19 @@ A cross-browser extension that puts a translucent, resizable notes panel directl
 - Blob download in the content script plus a clipboard-copy button with a selection-based fallback.
 - Custom close dialog: **Download & close**, **Close without downloading**, **Cancel**. The draft is always flushed first.
 - Custom clear dialog with an 8-second **Undo** button.
-- Last-export hash stored on the note; the close prompt appears only when the current text has not already been exported or copied.
+- Last-export hash stored on the note; the close prompt appears only when the current content has not already been exported or copied.
 - Smoke coverage for download filename/content, close-prompt suppression after export, custom clear dialog and undo.
+
+### Phase 4.5 deliverables — rich notes and export choices
+
+- Replaced the slotted `<textarea>` with a slotted `contenteditable` editor. The editor remains in the light DOM, so the early keyboard firewall and YouTube's typing-target checks still see a real editing element.
+- Highlight toolbar with yellow, pink, blue and green swatches plus a remove-highlight button. Highlights are stored as `<mark data-ytn-color="…">` in a new `html` note field; `content` remains a plain-text mirror for search, word counts and TXT export.
+- Migrated existing plain-text drafts automatically: a note with only `content` gets safe `<br>` markup and still loads normally.
+- Download dialog with a format selector (Markdown, plain text, Word-compatible `.doc`, HTML) and an editable file name. The chosen format is remembered in `saveFormat`; the extension is always matched to the selected format.
+- Word-compatible `.doc` and `.html` exports preserve colored highlights. Markdown exports preserve them as inline `<mark>` HTML. TXT intentionally uses the plain-text notes.
+- Clipboard copy now writes **only the notes**. Rich clipboard targets receive `text/html` with highlights; plain-text targets receive the note text with no `# YouTube`, URL, video ID or timestamp header.
+- Custom close/clear dialogs now support embedded form content and return both the chosen action and its data.
+- Smoke coverage for highlighting, highlight persistence across reload, custom TXT filename, notes-only clipboard content and close-prompt suppression. Unit tests cover HTML sanitization, highlight migration, all four export formats and custom name handling.
 
 ---
 
@@ -172,7 +186,7 @@ Recent branded Chrome builds block `--load-extension` when the browser is starte
 │  │  └─ firefox.json    # Firefox event-page background + gecko id
 │  ├─ content/
 │  │  ├─ index.js        # bootstrap, watch-page detection, SPA refresh
-│  │  ├─ panel.js        # panel class: DOM, drag, resize, state, basic save
+│  │  ├─ panel.js        # panel class: editor, highlights, drag/resize, autosave, export
 │  │  ├─ panel.css       # shadow-root panel styling
 │  │  └─ keyboard.js     # early keyboard firewall
 │  ├─ background/
@@ -183,8 +197,9 @@ Recent branded Chrome builds block `--load-extension` when the browser is starte
 │  │  └─ options.js
 │  ├─ shared/
 │  │  ├─ browser.js      # cross-browser API wrapper
-│  │  ├─ export.js       # Markdown/TXT, filenames, content hash
-│  │  ├─ notes.js        # per-video note schema and storage CRUD
+│  │  ├─ export.js       # MD/TXT/DOC/HTML export, filenames, content hash
+│  │  ├─ notes.js        # per-video note schema, migration and storage CRUD
+│  │  ├─ rich-text.js    # safe HTML, highlight colors, text/Markdown conversion
 │  │  └─ storage.js      # settings schema, normalization, write queue
 │  └─ assets/icons/      # generated 16/32/48/128 PNGs
 ├─ tests/
@@ -207,7 +222,7 @@ Recent branded Chrome builds block `--load-extension` when the browser is starte
 
 1. **Content script** (`content.js`)
    - Runs at `document_start` so the keyboard firewall is registered before YouTube's own scripts.
-   - Owns the panel host, shadow root, slotted editor, drag/resize/minimize behavior, SPA refresh, per-video autosave and export/download.
+   - Owns the panel host, shadow root, slotted contenteditable editor, highlight toolbar, drag/resize/minimize behavior, SPA refresh, per-video autosave and export/download.
    - Installs pointer/click isolation so panel interactions do not reach YouTube's player.
    - Detects external writes to the current note and pauses autosave behind a conflict bar.
    - Uses one shadow dialog for close/clear confirmation; the keyboard firewall routes Escape to the dialog.
@@ -228,16 +243,18 @@ Recent branded Chrome builds block `--load-extension` when the browser is starte
     <style>…panel styling…</style>
     <div class="ytn-panel">
       <header class="ytn-header">…toolbar…</header>
+      <div class="ytn-format">…yellow/pink/blue/green swatches…</div>
       <div class="ytn-editor"><slot></slot></div>
       <footer class="ytn-footer">…status, counts, opacity…</footer>
       <div class="ytn-resize"></div>
     </div>
     <button class="ytn-launcher">…closed-state tab…</button>
-  <textarea>…</textarea>                <!-- light DOM child, assigned to slot -->
+  <div class="ytn-editor-input" contenteditable="true">…</div>
+  <!-- light DOM child, assigned to the editor slot -->
 </lecture-notes-host>
 ```
 
-The textarea deliberately stays in the **light DOM**. It is rendered through a slot so the shadow root can isolate the panel's chrome while YouTube still sees the real focused element. This is the key to preserving YouTube's own “user is typing” guard.
+The contenteditable editor deliberately stays in the **light DOM**. It is rendered through a slot so the shadow root can isolate the panel's chrome while YouTube still sees the real focused editing element. This is the key to preserving YouTube's own “user is typing” guard. The editor's only extension-created markup is `<mark>` for highlights; pasted content is inserted as plain text and all stored HTML passes through a small allowlist sanitizer.
 
 ### Storage schema
 
@@ -257,13 +274,14 @@ The textarea deliberately stays in the **light DOM**. It is rendered through a s
 // ytn:v1:note:<videoId>
 {
   videoId, title, channel, url,
-  content,
+  content,             // plain-text mirror for counts, search and TXT export
+  html,                // sanitized rich HTML with <mark data-ytn-color="…">
   createdAt, updatedAt,
   lastExportedAt, lastExportedHash
 }
 ```
 
-Notes are keyed by the 11-character YouTube video ID. The same lecture opened from a playlist, a timestamp link or a different session resolves to the same draft.
+Notes are keyed by the 11-character YouTube video ID. The same lecture opened from a playlist, a timestamp link or a different session resolves to the same draft. Old notes that only have `content` are migrated on load: their line breaks become `<br>` markup and their plain text is unchanged.
 
 ### Save pipeline (implemented in Phase 2)
 
@@ -273,7 +291,8 @@ Notes are keyed by the 11-character YouTube video ID. The same lecture opened fr
 - Empty content removes the note key (`clear` really clears), while an 8-second undo button restores accidental clears.
 - Quota and invalidated-context failures keep the text in memory and change the footer status to a download warning; the toolbar download remains available.
 - `storage.onChanged` watches the current video key. If another tab writes while this tab is dirty, autosave pauses and a conflict bar offers **Reload** or **Keep mine**.
-- Exports are generated from the editor's current text, not a stale storage value. The note stores `lastExportedAt` and an FNV-1a `lastExportedHash`, so closing without changes after an export or copy does not prompt.
+- Exports are generated from the editor's current HTML/text, not a stale storage value. The note stores `lastExportedAt` and an FNV-1a `lastExportedHash` over the current HTML, so closing without changes after an export or copy does not prompt.
+- Copy writes only the notes. Rich clipboard targets get sanitized `text/html` (with highlights); all other targets get plain note text. Download metadata stays in the downloaded file, not on the clipboard.
 
 Title, URL and channel (when available) are captured with each draft. The notes library, search and batch export are Phase 6.
 
@@ -289,7 +308,7 @@ This section is intentionally detailed: these are the obstacles most likely to m
 
 **Solution — layered isolation:**
 
-1. **Correct event target.** The editor is a real `<textarea>` in the light DOM, slotted into the shadow panel. YouTube sees `event.target === textarea` and `document.activeElement === textarea`, exactly as it does for its own comment and search boxes. YouTube's internal typing guard can therefore suppress shortcuts.
+1. **Correct event target.** The editor is a real contenteditable element in the light DOM, slotted into the shadow panel. YouTube sees the actual editing node and `document.activeElement` inside it, as it does for its own comment boxes. YouTube's internal typing guard can therefore suppress shortcuts.
 2. **Early keyboard firewall.** The content script runs at `document_start` and registers a capture listener on `window` before YouTube's main scripts. If the event's `composedPath()` contains our panel host:
    - call `stopImmediatePropagation()` on `keydown`, `keyup` and `keypress`;
    - handle our own shortcuts (`Ctrl/Cmd+S`, `Esc`) there;
@@ -302,19 +321,21 @@ This section is intentionally detailed: these are the obstacles most likely to m
 
 ### 2. Shadow DOM retargeting defeats the typing guard
 
-**Problem:** If the textarea lives inside the shadow root, `event.target` is retargeted to the host `<div>` at page level. YouTube's guard sees a div, not a textarea, and shortcuts fire.
+**Problem:** If the editor lives inside the shadow root, `event.target` is retargeted to the host `<div>` at page level. YouTube's guard sees a div, not an editing element, and shortcuts fire.
 
-**Solution:** Keep the textarea in the light DOM and render it with `<slot>`. The shadow root styles the panel; the textarea remains a normal document element. The spike confirms the difference:
+**Solution:** Keep the editor in the light DOM and render it with `<slot>`. The shadow root styles the panel; the editor remains a normal document element. The original Phase 0 spike used a textarea to demonstrate the difference:
 
 - shadow-only editor: page sees `DIV#shadow-only-host`;
-- slotted editor: page sees `TEXTAREA#…`;
+- slotted editor: page sees the real editing element;
 - slotted + firewall: page sees nothing at all.
+
+The production editor is now contenteditable so highlights can be rendered; the automated smoke test verifies that the same firewall still produces zero page key events.
 
 ### 3. YouTube may register its keyboard listener before ours
 
 **Problem:** Listener order on the same target follows registration order. If YouTube's `window` capture listener exists first, our `stopImmediatePropagation()` runs too late.
 
-**Solution:** `run_at: "document_start"` gives the content script the earliest practical injection point. If YouTube still wins the race in some browser/version, the target-correct textarea means its own typing guard should still suppress shortcuts. Both defenses are independent.
+**Solution:** `run_at: "document_start"` gives the content script the earliest practical injection point. If YouTube still wins the race in some browser/version, the correct light-DOM editing target means its own typing guard should still suppress shortcuts. Both defenses are independent.
 
 ### 4. Clicking the panel pauses the player
 
@@ -384,8 +405,8 @@ The prompt appears only when the content is non-empty and differs from the last 
 
 - Shadow root with `adoptedStyleSheets` for panel chrome.
 - Inline `all: initial` and explicit fixed positioning on the host.
-- Inline `!important` styles on the slotted textarea for font, color, background, border, padding, position and resize.
-- Shadow overlay for the placeholder, because `::slotted(textarea)::placeholder` is not stylable.
+- Inline `!important` styles on the slotted editor for font, color, background, border, padding, position, whitespace and wrapping.
+- Shadow overlay for the placeholder, because a contenteditable element has no native placeholder.
 - Scrollbar colors set via `scrollbar-color` where supported.
 
 ### 11. Chrome and Firefox have different MV3 backgrounds
@@ -414,8 +435,9 @@ The prompt appears only when the content is non-empty and differs from the last 
 
 - Never `preventDefault()` for normal keys.
 - Do not intercept while composing (`isComposing` / keyCode 229).
-- Keep the native textarea undo stack; only intercept `Ctrl/Cmd+S` and `Esc`.
-- Test Japanese/Chinese IME, undo/redo, paste, cut and RTL text manually.
+- Keep the native contenteditable undo stack for typing; only intercept `Ctrl/Cmd+S` and `Esc`. Highlight application is an explicit DOM edit and is not guaranteed to participate in the browser's typing undo stack.
+- Paste is forced to plain text, then reinserted as escaped text/`<br>` markup. This avoids inheriting hostile or unrelated page formatting while still preserving line breaks.
+- Test Japanese/Chinese IME, undo/redo, paste, cut, RTL text and highlight boundaries manually.
 
 ### 15. Extension reload leaves a dead panel
 
@@ -448,6 +470,18 @@ The prompt appears only when the content is non-empty and differs from the last 
 
 **Solution:** v1.0 requests only `storage`, `activeTab` and host access to `www.youtube.com`. AI host permissions are optional and requested later. Provide a privacy policy; v1.0 collects nothing. Firefox AMO data-collection declarations are verified at publish time.
 
+### 19. Colored highlights without turning the editor into a word processor
+
+**Problem:** A textarea cannot style individual ranges. A full rich-text framework would add a large dependency and a big migration risk just to color a sentence.
+
+**Solution:**
+
+- Use a slotted `contenteditable` editor and a tiny highlight layer. The only extension-created markup is `<mark data-ytn-color="yellow|pink|blue|green">` with an inline background color.
+- Apply a highlight to the current selection by extracting the range, removing any nested existing marks, wrapping the fragment in a new mark and restoring the selection. Remove-highlight unwraps marks in the selected range.
+- Store both `html` (for display and rich exports) and `content` (plain text for counts, search and TXT). Existing notes migrate automatically from `content`.
+- Sanitize on load and save with a DOM-free allowlist. Unknown tags are unwrapped, dangerous blocks (`script`, `style`, `iframe`, `svg`, etc.) are removed with their contents, and all attributes are stripped except known highlight colors. Paste is plain text, so external formatting cannot enter the note.
+- Keep the light-DOM editor so the keyboard firewall and YouTube typing guard remain effective.
+
 ---
 
 ## Keyboard-isolation spike results
@@ -472,6 +506,7 @@ Conclusions:
 2. A light-DOM textarea is correctly recognized as a typing target.
 3. The early `window`-capture firewall with `stopImmediatePropagation()` prevents every simulated page shortcut while preserving native editing, selection, undo, Backspace and Enter in Chrome, Edge and Firefox.
 4. This is a simulation, not real YouTube. Phase 3 must repeat the full key matrix on the live site before the approach is considered final.
+5. The production editor has since changed from textarea to contenteditable for highlights. The extension smoke test verifies that typing still produces zero page-level key events in Chromium and Edge; the live Firefox matrix remains in Phase 7.
 
 The spike also documents the `stopPropagation` → `stopImmediatePropagation` correction described above.
 
@@ -495,7 +530,7 @@ Estimates assume one developer and include manual QA time.
 
 ### Phase 1 — Panel shell (1–1.5 days) — complete
 
-- [x] Replace the scaffold with the real host: shadow root, slotted light-DOM textarea, toolbar and footer.
+- [x] Replace the scaffold with the real host: shadow root, slotted light-DOM editor, toolbar and footer. (The initial textarea was replaced by a contenteditable editor in Phase 4.5 for highlights.)
 - [x] Translucent background, blur fallback, opacity control.
 - [x] Drag by header; corner resize; min/max and viewport clamping.
 - [x] Minimize/restore; closed-state launcher tab.
@@ -533,7 +568,7 @@ Estimates assume one developer and include manual QA time.
 
 **Acceptance:** while the editor is focused, no YouTube shortcut fires; while focus is outside the panel, all shortcuts work normally; typing, IME, selection, undo, paste and Enter work; clicking the panel never pauses the video.
 
-**Current state:** the firewall is integrated early (Phase 1) and passes the simulated spike plus smoke test, where page-level key events stay at zero. The live YouTube matrix is still required before this phase is considered complete.
+**Current state:** the firewall is integrated early (Phase 1) and passes the simulated spike plus smoke test, where page-level key events stay at zero with both the original textarea and the current contenteditable editor. The live YouTube matrix is still required before this phase is considered complete.
 
 ### Phase 4 — Save, clear and close (1 day) — complete
 
@@ -543,10 +578,13 @@ Estimates assume one developer and include manual QA time.
 - [x] Clear confirmation and an 8-second undo control.
 - [x] Close dialog with “download and close / close / cancel.”
 - [x] Track last export hash so the prompt appears only for unexported changes.
+- [x] Format selector (MD/TXT/DOC/HTML) and editable file name in the download dialog.
+- [x] Notes-only clipboard copy, with rich HTML highlights when available.
+- [x] Colored highlights with reload persistence and rich export support.
 
-**Acceptance:** files download and open correctly in all three browsers; clear/undo works; closing never deletes a draft; the prompt logic matches the rules above.
+**Acceptance:** files download and open correctly in all three browsers; clear/undo works; closing never deletes a draft; the prompt logic matches the rules above; copying never includes metadata.
 
-**Verification:** Chromium and Edge smoke download a Markdown file, verify its filename/content, confirm the close prompt disappears after export, and exercise the custom clear/undo path. Unit tests cover Markdown/TXT output, metadata, filename sanitization and hashing. Firefox download/clipboard behavior remains in the manual matrix.
+**Verification:** Chromium and Edge smoke highlight the draft, reload and verify the mark, download a custom-named TXT through the format dialog, verify clipboard text contains only the notes, confirm the close prompt disappears after export/copy, and exercise the custom clear/undo path. Unit tests cover Markdown/TXT/DOC/HTML output, metadata, highlight markup, filename sanitization and hashing. Firefox download/clipboard behavior remains in the manual matrix.
 
 ### Phase 5 — SPA and fullscreen hardening (1 day)
 
@@ -612,15 +650,18 @@ npm test        # manifest, settings, note CRUD, export and hashing tests
 - The spike asserts typing, caret movement, undo, Backspace, Enter and zero page-level key events for the chosen design.
 - The smoke test serves a fake YouTube page, loads the built extension, and verifies:
   - mounting only on valid watch URLs;
-  - typing works in the real panel while the fake page's global key listener sees **zero** keydowns;
+  - typing works in the real contenteditable panel while the fake page's global key listener sees **zero** keydowns;
   - minimize and restore;
   - close prompts for an unexported draft, **Close without downloading** hides the panel, and the launcher reopens it;
-  - the Markdown download has the expected filename and metadata, and a second close after export does not prompt;
+  - a yellow highlight is applied, persists through autosave and is restored after reload;
+  - the download dialog accepts a custom format and file name; the downloaded TXT has the expected name and metadata;
+  - clipboard copy yields only `a b`, with no title, URL, video ID or timestamp;
+  - a second close after export/copy does not prompt;
   - a header drag and the per-video draft survive a page reload (settings + notes storage);
   - a simulated external write triggers the conflict bar, and **Reload** applies the other version;
   - the custom clear dialog empties the editor, **Undo** restores it, and the restored draft survives another reload;
   - the host is hidden on the YouTube home page.
-- Unit tests cover manifest invariants, settings normalization/write ordering, note keys, note normalization, note CRUD, Markdown/TXT export, filename sanitization and hashing. Later phases add video-ID parsing, backup import validation and library queries.
+- Unit tests cover manifest invariants, settings normalization/write ordering, note keys, note normalization/migration, note CRUD, rich-text sanitization and conversion, all four export formats, filename sanitization, custom names and hashing. Later phases add video-ID parsing, backup import validation and library queries.
 
 ### Manual real-YouTube matrix
 
@@ -630,8 +671,10 @@ Browsers: Chrome stable, Edge stable, Firefox stable (Windows; optionally macOS)
 - Type → reload → browser restart → notes restored.
 - Home → search → video → another video → back; playlist next/previous; rapid switching.
 - Fullscreen enter/exit; clicking the panel in fullscreen; theater mode; ads; live streams; miniplayer.
-- Markdown/TXT/copy downloads; filenames with special characters.
-- Clear/undo; close prompt after no export, after export, and after edits.
+- Markdown/TXT/DOC/HTML downloads; custom filenames with special characters and reserved Windows names.
+- Highlight yellow/pink/blue/green, recolor a selection, remove highlights, undo typing around marks, paste over marks, and reload.
+- Copy to a plain-text editor and to Word/Google Docs; the plain-text app must show notes only and the rich app should show highlights.
+- Clear/undo; close prompt after no export, after copy, after export, and after edits.
 - Two tabs with the same video; extension reload with the page open; zoom 100/125/150%.
 - Dark and light YouTube themes; IME composition; RTL text; long notes; paste.
 - Keyboard matrix: Space, K, J, L, arrows, Shift+arrows, Home/End, PageUp/PageDown, F, M, C, T, I, 0–9, `,` `.` `/` `[` `]` `\`, Enter, Tab, Esc, Ctrl/Cmd+S/A/C/V/X/Z/Y, Backspace/Delete, `Alt+Shift+N`.
@@ -655,6 +698,8 @@ Key compatibility choices:
 - `backdrop-filter` with an opaque fallback.
 - `adoptedStyleSheets` with a fallback to `<style>` if needed.
 - CSS avoids features that are unsupported in the target versions.
+- Rich clipboard writes use `ClipboardItem` when available and fall back to `writeText`, then to a hidden-textarea `execCommand("copy")`. The plain-text fallback never adds metadata.
+- The `.doc` export is Word-compatible HTML (`application/msword`). Word opens it with highlight colors intact. A true zipped `.docx` writer is deliberately deferred; `.html` is offered for apps that prefer HTML.
 
 ---
 
@@ -664,6 +709,7 @@ Key compatibility choices:
 - Notes are not synced or uploaded. Clearing ordinary browser cache does not remove extension storage; removing the extension does.
 - v1.0 has no analytics, telemetry or network requests.
 - AI (v1.1) is opt-in. Notes are sent only after an explicit click and consent, using a provider and key chosen by the user. The key is stored locally, never exported and never injected into the page.
+- Stored rich notes pass through a DOM-free allowlist: only basic block/emphasis tags and known highlight marks survive; scripts, styles, embedded content and all other attributes are removed.
 - Markdown/AI output is sanitized; no raw HTML and no remote scripts.
 - Permissions are minimal: `storage`, `activeTab`, and host access to `www.youtube.com`.
 - The extension is not affiliated with YouTube; branding and icons are original.
@@ -672,13 +718,15 @@ Key compatibility choices:
 
 ## Limitations and non-goals
 
-### Current Phase 4 build
+### Current Phase 4.5 build
 
-- Drafts autosave per video and restore after reload. Browser-restart persistence and near-quota pastes still need manual QA.
-- Exports default to Markdown; the `saveFormat` setting exists but there is no settings UI for it until Phase 6. Clipboard copy writes the Markdown export.
+- Drafts (including highlights) autosave per video and restore after reload. Browser-restart persistence and near-quota pastes still need manual QA.
+- The download dialog lets the user pick MD/TXT/DOC/HTML and edit the file name; the chosen format is remembered. There is no separate settings-page control until Phase 6.
+- The `.doc` option is Word-compatible HTML, not a binary `.docx`. Word opens it and preserves highlights, but a future version may add a true `.docx` writer.
+- Removing a highlight or applying a new color is an explicit DOM edit. Typing undo remains native, but the browser may not include the highlight operation in its undo stack.
 - Multi-tab conflict detection is implemented, but if a navigation or page close happens while the conflict bar is open, the local unsaved version may be dropped. Phase 5 polishes conflict/navigation edge cases.
 - Fullscreen host migration is not implemented; the panel may be hidden or clipped in fullscreen until Phase 5.
-- The live YouTube keyboard matrix has not been run yet; the firewall is proven against the simulation and smoke fixture.
+- The live YouTube keyboard matrix has not been run yet; the firewall is proven against the simulation and smoke fixture, and smoke verifies the contenteditable editor.
 - Firefox download/clipboard behavior remains in the manual QA matrix.
 
 ### General
@@ -702,7 +750,9 @@ Key compatibility choices:
 | Toolbar button does nothing | On non-YouTube pages it opens the options/library page; on YouTube check that the content script loaded |
 | Shortcuts still affect the video while typing | Record browser/version and the exact key, then rerun `npm run spike`; Phase 3 will validate against live YouTube |
 | Draft not restored after reload | Confirm the same video ID, that storage is not full, and that the extension was not reloaded mid-session; use the download button before refreshing if the status warns |
-| Download produces a `.md` file | Default export is Markdown with metadata; the plain-text option arrives with the settings UI in Phase 6 |
+| Download is `.md` when I wanted another format | Click **Download notes** and choose Markdown, TXT, Word-compatible `.doc` or HTML in the format menu before downloading; the choice is remembered for next time |
+| Clipboard contains a title/URL/timestamp | The copy button now writes notes only. If an older build is loaded, rebuild, reload the extension and refresh YouTube |
+| Highlights disappear after export | Use DOC or HTML to preserve colors; TXT is plain text and Markdown stores highlights as inline `<mark>` HTML that some simple renderers ignore |
 | Panel is clipped in fullscreen | Fullscreen host migration is Phase 5; use the normal player for now |
 | Notes missing after closing | Drafts are per video; check the same video ID. The notes library is Phase 6; until then inspect `storage.local` from the extension service worker's DevTools |
 | Firefox add-on disappears | Temporary add-ons are removed on restart; load again or install a signed build |

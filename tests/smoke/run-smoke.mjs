@@ -56,6 +56,9 @@ for (const [name, channel] of [
       ],
     });
 
+    await context.grantPermissions(["clipboard-read", "clipboard-write"], {
+      origin: "https://www.youtube.com",
+    });
     await context.route("https://www.youtube.com/**", (route) =>
       route.fulfill({
         status: 200,
@@ -76,20 +79,22 @@ for (const [name, channel] of [
     const mode = async () => host.getAttribute("data-mode");
     const shadowText = async () =>
       host.evaluate((node) => node.shadowRoot?.textContent ?? "");
+    const editorText = async () =>
+      host.evaluate(
+        (node) => node.querySelector(".ytn-editor-input")?.innerText ?? null,
+      );
 
     const mountedOnWatch = (await mode()) === "open" &&
       (await shadowText()).includes("Notes");
 
     // Typing must work and must not reach the page-level shortcut listener.
     await host.evaluate((node) => {
-      const textarea = node.querySelector("textarea");
-      textarea.focus();
-      textarea.setSelectionRange(0, 0);
+      const editor = node.querySelector(".ytn-editor-input");
+      editor.focus();
+      editor.innerHTML = "";
     });
     await page.keyboard.type("a b");
-    const typedValue = await host.evaluate(
-      (node) => node.querySelector("textarea")?.value ?? null,
-    );
+    const typedValue = await editorText();
     const pageKeyEvents = await page.evaluate(() => window.__pageKeyEvents);
 
     // Minimize and restore.
@@ -143,14 +148,138 @@ for (const [name, channel] of [
     );
     const launcherReopened = (await mode()) === "open";
 
-    // Download the Markdown export, then close again: the second close should
-    // not prompt because this exact content was already exported.
+    // Apply a colored highlight to the whole draft. The saved note must retain
+    // the mark and restore it after a reload.
+    let highlightWorked = false;
+    await host.evaluate((node) => {
+      const editor = node.querySelector(".ytn-editor-input");
+      const range = document.createRange();
+      range.selectNodeContents(editor);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+    });
+    await page
+      .locator('lecture-notes-host .ytn-swatch[data-color="yellow"]')
+      .click();
+    await page.waitForFunction(
+      () =>
+        Boolean(
+          document.querySelector(
+            'lecture-notes-host .ytn-editor-input mark[data-ytn-color="yellow"]',
+          ),
+        ),
+      null,
+      { timeout: 3_000 },
+    );
+
+    // Remove the highlight, then apply it again for the persistence check.
+    await host.evaluate((node) => {
+      const editor = node.querySelector(".ytn-editor-input");
+      const mark = editor.querySelector("mark");
+      const range = document.createRange();
+      range.selectNodeContents(mark);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+    });
+    await page.locator("lecture-notes-host .ytn-swatch-clear").click();
+    await page.waitForFunction(
+      () =>
+        !document.querySelector(
+          "lecture-notes-host .ytn-editor-input mark",
+        ),
+      null,
+      { timeout: 3_000 },
+    );
+    await host.evaluate((node) => {
+      const editor = node.querySelector(".ytn-editor-input");
+      const range = document.createRange();
+      range.selectNodeContents(editor);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+    });
+    await page
+      .locator('lecture-notes-host .ytn-swatch[data-color="yellow"]')
+      .click();
+    await page.waitForFunction(
+      () =>
+        Boolean(
+          document.querySelector(
+            'lecture-notes-host .ytn-editor-input mark[data-ytn-color="yellow"]',
+          ),
+        ),
+      null,
+      { timeout: 3_000 },
+    );
+
+    // Recolor the selected mark, then return it to yellow for persistence.
+    await host.evaluate((node) => {
+      const mark = node.querySelector(".ytn-editor-input mark");
+      const range = document.createRange();
+      range.selectNodeContents(mark);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+    });
+    await page
+      .locator('lecture-notes-host .ytn-swatch[data-color="pink"]')
+      .click();
+    await page.waitForFunction(
+      () =>
+        Boolean(
+          document.querySelector(
+            'lecture-notes-host .ytn-editor-input mark[data-ytn-color="pink"]',
+          ),
+        ),
+      null,
+      { timeout: 3_000 },
+    );
+    await host.evaluate((node) => {
+      const editor = node.querySelector(".ytn-editor-input");
+      const range = document.createRange();
+      range.selectNodeContents(editor);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+    });
+    await page
+      .locator('lecture-notes-host .ytn-swatch[data-color="yellow"]')
+      .click();
+    await page.waitForFunction(
+      () =>
+        Boolean(
+          document.querySelector(
+            'lecture-notes-host .ytn-editor-input mark[data-ytn-color="yellow"]',
+          ),
+        ),
+      null,
+      { timeout: 3_000 },
+    );
+    highlightWorked = true;
+    await page.waitForTimeout(700);
+
+    // Download through the format dialog. The user picks both the format and
+    // the file name; this test chooses TXT and a custom name.
     let downloadWorked = false;
+    await page
+      .locator('lecture-notes-host .ytn-button[data-action="save"]')
+      .click();
+    await page
+      .locator("lecture-notes-host .ytn-export-format")
+      .waitFor({ state: "visible", timeout: 3_000 });
+    await page
+      .locator("lecture-notes-host .ytn-export-format")
+      .selectOption("txt");
+    await page
+      .locator("lecture-notes-host .ytn-export-name")
+      .fill("My Custom Notes");
     const downloadPromise = page
       .waitForEvent("download", { timeout: 5_000 })
       .catch(() => null);
     await page
-      .locator('lecture-notes-host .ytn-button[data-action="save"]')
+      .locator('lecture-notes-host .ytn-dialog-button[data-action="download"]')
       .click();
     const download = await downloadPromise;
     if (download) {
@@ -158,16 +287,32 @@ for (const [name, channel] of [
       const path = await download.path();
       const text = path ? readFileSync(path, "utf8") : "";
       downloadWorked =
-        filename.endsWith(".md") &&
-        text.includes("# Fake Lecture") &&
-        text.includes("Video ID:") &&
-        text.includes("Video ID:** abcdefghijk") &&
+        filename === "My Custom Notes.txt" &&
+        text.includes("Fake Lecture") &&
+        text.includes("Video ID: abcdefghijk") &&
         text.includes("a b");
       console.log(
         `  download: ${downloadWorked ? "ok" : "FAIL"} (${filename})`,
       );
     }
     if (!downloadWorked) failed = true;
+
+    // Copy must place only the notes on the clipboard, with no title/URL/
+    // timestamp metadata.
+    await page
+      .locator('lecture-notes-host .ytn-button[data-action="copy"]')
+      .click();
+    await page.waitForTimeout(250);
+    const clipboardText = await page
+      .evaluate(() => navigator.clipboard.readText())
+      .catch(() => null);
+    const clipboardWorked = clipboardText === "a b";
+    if (!clipboardWorked) failed = true;
+    console.log(
+      `  clipboard notes only: ${
+        clipboardWorked ? "ok" : `FAIL (${JSON.stringify(clipboardText)})`
+      }`,
+    );
 
     await page.waitForTimeout(700);
     await page
@@ -260,9 +405,15 @@ for (const [name, channel] of [
       );
       draftRestored = await page
         .waitForFunction(
-          () =>
-            document.querySelector("lecture-notes-host textarea")?.value ===
-            "a b",
+          () => {
+            const editor = document.querySelector(
+              "lecture-notes-host .ytn-editor-input",
+            );
+            return (
+              editor?.innerText === "a b" &&
+              Boolean(editor.querySelector('mark[data-ytn-color="yellow"]'))
+            );
+          },
           null,
           { timeout: 3_000 },
         )
@@ -293,10 +444,10 @@ for (const [name, channel] of [
       };
 
       await host.evaluate((node) => {
-        const textarea = node.querySelector("textarea");
-        textarea.value = "a b local";
-        textarea.dispatchEvent(new Event("input", { bubbles: true }));
-        textarea.focus();
+        const editor = node.querySelector(".ytn-editor-input");
+        editor.innerHTML = "a b local";
+        editor.dispatchEvent(new Event("input", { bubbles: true }));
+        editor.focus();
       });
       await worker.evaluate(
         async ({ noteKey, note }) => {
@@ -317,9 +468,7 @@ for (const [name, channel] of [
         )
         .then(() => true)
         .catch(() => false);
-      const localValue = await host.evaluate(
-        (node) => node.querySelector("textarea")?.value ?? null,
-      );
+      const localValue = await editorText();
       await page
         .locator(
           'lecture-notes-host .ytn-conflict .ytn-mini-button[data-action="reload"]',
@@ -328,8 +477,9 @@ for (const [name, channel] of [
       const synced = await page
         .waitForFunction(
           () =>
-            document.querySelector("lecture-notes-host textarea")?.value ===
-            "remote",
+            document.querySelector(
+              "lecture-notes-host .ytn-editor-input",
+            )?.innerText === "remote",
           null,
           { timeout: 3_000 },
         )
@@ -371,20 +521,18 @@ for (const [name, channel] of [
       )
       .click();
     await page.waitForTimeout(600);
-    const clearedValue = await host.evaluate(
-      (node) => node.querySelector("textarea")?.value ?? null,
-    );
+    const clearedValue = await editorText();
     const undoVisible = await page
       .locator("lecture-notes-host .ytn-undo")
       .isVisible()
       .catch(() => false);
     await page.locator("lecture-notes-host .ytn-undo").click();
     await page.waitForTimeout(800);
-    const restoredValue = await host.evaluate(
-      (node) => node.querySelector("textarea")?.value ?? null,
-    );
+    const restoredValue = await editorText();
     clearUndoWorked =
-      clearedValue === "" && undoVisible && restoredValue === "remote";
+      (clearedValue ?? "").trim() === "" &&
+      undoVisible &&
+      restoredValue === "remote";
     if (!clearUndoWorked) failed = true;
 
     await page.reload({ waitUntil: "domcontentloaded" });
@@ -395,8 +543,9 @@ for (const [name, channel] of [
     draftRestoredAfterUndo = await page
       .waitForFunction(
         () =>
-          document.querySelector("lecture-notes-host textarea")?.value ===
-          "remote",
+          document.querySelector(
+            "lecture-notes-host .ytn-editor-input",
+          )?.innerText === "remote",
         null,
         { timeout: 3_000 },
       )
@@ -424,7 +573,9 @@ for (const [name, channel] of [
       pageKeyEvents === 0 &&
       minimized &&
       closePromptWorked &&
+      highlightWorked &&
       downloadWorked &&
+      clipboardWorked &&
       noPromptAfterExport &&
       closedMode &&
       panelHiddenWhenClosed &&
@@ -452,7 +603,9 @@ for (const [name, channel] of [
       draftRestored,
       conflictWorked,
       closePromptWorked,
+      highlightWorked,
       downloadWorked,
+      clipboardWorked,
       noPromptAfterExport,
       clearDialogWorked,
       clearUndoWorked,
@@ -465,8 +618,10 @@ for (const [name, channel] of [
         typedValue === "a b" ? "ok" : `FAIL(${typedValue})`
       } pageKeys=${pageKeyEvents} minimize=${minimized ? "ok" : "FAIL"} close=${
         closedMode && panelHiddenWhenClosed ? "ok" : "FAIL"
-      } prompt=${closePromptWorked ? "ok" : "FAIL"} download=${
-        downloadWorked ? "ok" : "FAIL"
+      } prompt=${closePromptWorked ? "ok" : "FAIL"} highlight=${
+        highlightWorked ? "ok" : "FAIL"
+      } download=${downloadWorked ? "ok" : "FAIL"} clipboard=${
+        clipboardWorked ? "ok" : "FAIL"
       } noPrompt=${noPromptAfterExport ? "ok" : "FAIL"} launcher=${
         launcherReopened ? "ok" : "FAIL"
       } toggle=${

@@ -6,9 +6,9 @@
  * listener can see it. Native editing still happens because we do not cancel
  * the default action for ordinary keys.
  *
- * The editor is a light-DOM textarea rendered through a shadow slot, so even
- * if a page listener was registered before this one, its own "is the user
- * typing?" check sees a real textarea.
+ * The editor is a light-DOM contenteditable element rendered through a shadow
+ * slot, so even if a page listener was registered before this one, its own
+ * "is the user typing?" check sees the real editing element.
  */
 let getPanel = () => null;
 let installed = false;

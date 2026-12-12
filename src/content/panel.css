@@ -133,7 +133,7 @@
   background: transparent;
 }
 
-::slotted(textarea) {
+::slotted(.ytn-editor-input) {
   position: absolute !important;
   inset: 0 !important;
   display: block !important;
@@ -153,10 +153,66 @@
   tab-size: 2 !important;
   overflow: auto !important;
   overflow-wrap: break-word !important;
+  word-break: break-word !important;
   overscroll-behavior: contain !important;
   scrollbar-color: rgba(255, 255, 255, 0.28) transparent !important;
   caret-color: var(--ytn-accent) !important;
   color-scheme: dark !important;
+  white-space: pre-wrap !important;
+  cursor: text !important;
+  user-select: text !important;
+}
+
+.ytn-format {
+  display: flex;
+  flex: 0 0 29px;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--ytn-border);
+  background: rgba(255, 255, 255, 0.018);
+  user-select: none;
+}
+
+.ytn-format-label {
+  margin-right: 2px;
+  color: var(--ytn-muted);
+  font-size: 10px;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.ytn-swatch {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.38);
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.08);
+  cursor: pointer;
+}
+
+.ytn-swatch:hover {
+  border-color: rgba(255, 255, 255, 0.72);
+  transform: scale(1.1);
+}
+
+.ytn-swatch-clear {
+  color: var(--ytn-muted);
+  background: transparent;
+  font: 16px/1 system-ui, sans-serif;
+}
+
+.ytn-swatch-clear:hover {
+  color: var(--ytn-text);
+  background: var(--ytn-hover);
+}
+
+.ytn-swatch:focus-visible {
+  outline: 2px solid var(--ytn-accent);
+  outline-offset: 2px;
 }
 
 .ytn-placeholder {
@@ -264,6 +320,54 @@
   margin: 0 0 14px;
   color: var(--ytn-muted);
   font: 12px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+.ytn-dialog-body {
+  margin: 0 0 14px;
+}
+
+.ytn-export-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ytn-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.ytn-field-label {
+  color: var(--ytn-muted);
+  font: 11px/1.3 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+.ytn-field select,
+.ytn-field input {
+  width: 100%;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 7px 8px;
+  color: var(--ytn-text);
+  background: #15181d;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 6px;
+  outline: none;
+  font: 12px/1.35 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+.ytn-field select:focus-visible,
+.ytn-field input:focus-visible {
+  border-color: var(--ytn-accent);
+  outline: 2px solid rgba(255, 107, 99, 0.35);
+  outline-offset: 1px;
+}
+
+.ytn-field-hint {
+  color: var(--ytn-muted);
+  font: 10px/1.3 system-ui, -apple-system, "Segoe UI", sans-serif;
 }
 
 .ytn-dialog-actions {
@@ -413,6 +517,7 @@
 }
 
 .ytn-panel[data-minimized="true"] .ytn-editor,
+.ytn-panel[data-minimized="true"] .ytn-format,
 .ytn-panel[data-minimized="true"] .ytn-footer,
 .ytn-panel[data-minimized="true"] .ytn-resize {
   display: none !important;

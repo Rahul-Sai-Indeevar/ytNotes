@@ -87,6 +87,9 @@ export function normalizeSettings(raw) {
     height,
     opacity: numberInRange(value.opacity, 0.5, 1, DEFAULT_SETTINGS.opacity),
     fontSize: numberInRange(value.fontSize, 12, 20, DEFAULT_SETTINGS.fontSize),
+    saveFormat: ["md", "txt", "doc", "html"].includes(value.saveFormat)
+      ? value.saveFormat
+      : DEFAULT_SETTINGS.saveFormat,
   };
 }
 
