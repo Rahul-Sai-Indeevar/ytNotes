@@ -1,5 +1,9 @@
 import panelCss from "./panel.css";
-import { api, isExtensionContextValid } from "../shared/browser.js";
+import {
+  api,
+  getStorageLocal,
+  isExtensionContextValid,
+} from "../shared/browser.js";
 import {
   EXPORT_FORMATS,
   buildExport,
@@ -108,7 +112,11 @@ export class NotesPanel {
     this.build();
     this.applyAll();
     this.attachEvents();
-    api.storage.onChanged.addListener(this.onStorageChanged);
+    try {
+      api.storage?.onChanged?.addListener(this.onStorageChanged);
+    } catch (error) {
+      console.warn("[Lecture Notes] Could not watch note changes", error);
+    }
     return this;
   }
 
@@ -911,7 +919,9 @@ export class NotesPanel {
         this.setStatus("New draft");
       }
     } catch (error) {
-      console.warn("[Lecture Notes] Could not load the draft", error);
+      if (isExtensionContextValid()) {
+        console.warn("[Lecture Notes] Could not load the draft", error);
+      }
       if (token === this.loadToken) {
         this.setStatus(
           isExtensionContextValid()
@@ -941,7 +951,11 @@ export class NotesPanel {
       if (this.recoveryEl) this.recoveryEl.hidden = false;
       this.setStatus("Recovered local changes are available");
     } catch (error) {
-      console.warn("[Lecture Notes] Could not load a conflict backup", error);
+      if (isExtensionContextValid()) {
+        console.warn("[Lecture Notes] Could not load a conflict backup", error);
+      } else if (this.videoId === id) {
+        this.setStatus("Extension reloaded — refresh the page");
+      }
     }
   }
 
@@ -1765,8 +1779,14 @@ export class NotesPanel {
   }
 
   persist(patch) {
+    if (!getStorageLocal()) {
+      this.setStatus("Extension reloaded — refresh the page");
+      return;
+    }
     void updateSettings(patch).catch((error) => {
-      console.warn("[Lecture Notes] Could not persist panel settings", error);
+      if (isExtensionContextValid()) {
+        console.warn("[Lecture Notes] Could not persist panel settings", error);
+      }
     });
   }
 

@@ -8,6 +8,15 @@
 export const api = globalThis.browser ?? globalThis.chrome;
 export const isPromiseStyle = Boolean(globalThis.browser);
 
+export function getStorageLocal() {
+  try {
+    return api?.storage?.local ?? null;
+  } catch {
+    // Accessing extension APIs after an extension reload/update can throw.
+    return null;
+  }
+}
+
 export function callApi(fn, thisArg, ...args) {
   if (!fn) {
     return Promise.reject(new Error("WebExtension API is unavailable"));

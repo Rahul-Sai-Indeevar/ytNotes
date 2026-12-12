@@ -1,4 +1,8 @@
-import { api, callApi } from "./browser.js";
+import {
+  callApi,
+  getStorageLocal,
+  isExtensionContextValid,
+} from "./browser.js";
 
 export const SETTINGS_KEY = "ytn:v1:settings";
 
@@ -25,20 +29,22 @@ export const DEFAULT_SETTINGS = Object.freeze({
 let cache = null;
 let cachePromise = null;
 let writeChain = Promise.resolve();
+let unavailableWarningShown = false;
 
 export async function getSettings() {
   if (cache) return cache;
   if (cachePromise) return cachePromise;
   cachePromise = (async () => {
+    const storage = getStorageLocal();
     try {
       const result = await callApi(
-        api.storage.local.get,
-        api.storage.local,
+        storage?.get,
+        storage,
         SETTINGS_KEY,
       );
       cache = normalizeSettings(result?.[SETTINGS_KEY]);
     } catch (error) {
-      console.warn("[Lecture Notes] Could not read settings", error);
+      warnStorageFailure("read settings", error);
       cache = { ...DEFAULT_SETTINGS };
     }
     return cache;
@@ -51,16 +57,30 @@ export async function updateSettings(patch) {
   cache = normalizeSettings({ ...current, ...patch });
   const next = cache;
   writeChain = writeChain
-    .then(() =>
-      callApi(api.storage.local.set, api.storage.local, {
+    .then(() => {
+      const storage = getStorageLocal();
+      return callApi(storage?.set, storage, {
         [SETTINGS_KEY]: next,
-      }),
-    )
+      });
+    })
     .catch((error) => {
-      console.warn("[Lecture Notes] Could not save settings", error);
+      warnStorageFailure("save settings", error);
     });
   await writeChain;
   return next;
+}
+
+function warnStorageFailure(action, error) {
+  if (!isExtensionContextValid()) {
+    if (!unavailableWarningShown) {
+      unavailableWarningShown = true;
+      console.warn(
+        "[Lecture Notes] Extension reloaded — refresh YouTube to reconnect.",
+      );
+    }
+    return;
+  }
+  console.warn(`[Lecture Notes] Could not ${action}`, error);
 }
 
 export function normalizeSettings(raw) {

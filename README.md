@@ -2,7 +2,7 @@
 
 A cross-browser extension that puts a translucent, resizable notes panel directly on YouTube lecture pages. Notes autosave per video as a draft, can be exported as a file, and typing in the panel does not trigger YouTube's Space/K/J/L/arrow-key shortcuts.
 
-> **Status: Phase 5 complete (v0.6.0).** The panel shell, keyboard firewall, per-video draft autosave, draft restore, conflict detection and recovery, fullscreen host migration, stale-host/watchdog repair, miniplayer hiding, Markdown/TXT/Word-compatible/HTML export with a format-and-filename dialog, notes-only clipboard copy, colored sentence highlights, clear-and-undo, custom close/clear dialogs and export-aware close prompting are working. The notes library, live keyboard matrix and cross-browser QA are the next phases.
+> **Status: Phase 5 complete (v0.6.1).** The panel shell, keyboard firewall, per-video draft autosave, draft restore, conflict detection and recovery, fullscreen host migration, stale-host/watchdog repair, miniplayer hiding, Markdown/TXT/Word-compatible/HTML export with a format-and-filename dialog, notes-only clipboard copy, colored sentence highlights, clear-and-undo, custom close/clear dialogs and export-aware close prompting are working. The notes library, live keyboard matrix and cross-browser QA are the next phases.
 
 > Not affiliated with, endorsed by, or sponsored by YouTube or Google.
 
@@ -462,7 +462,7 @@ The prompt appears only when the content is non-empty and differs from the last 
 
 **Problem:** Reloading/updating the extension invalidates the old content-script context while its DOM remains.
 
-**Solution:** Detect `runtime.id` loss and show a “Reload the page to reconnect” notice; version the host and remove/replace stale hosts on inject. A YouTube tab always needs a refresh after an extension update.
+**Solution:** Detect `runtime.id` loss and show a “Reload the page to reconnect” notice; remove/replace stale hosts on inject. A YouTube tab always needs a refresh after an extension update. Storage and note access goes through a guarded accessor, so an invalidated context produces one actionable log/status message instead of `Cannot read properties of undefined` errors, and pending settings writes fail soft.
 
 ### 16. Multiple tabs editing the same video
 
@@ -687,7 +687,7 @@ npm test        # manifest, settings, note CRUD, export and hashing tests
   - a second conflict followed by SPA navigation preserves the local text as a backup; returning shows **Restore**, saving writes the local text and removing the backup;
   - the custom clear dialog empties the editor, **Undo** restores it, and the restored draft survives another reload;
   - the host is hidden on the YouTube home page.
-- Unit tests cover manifest invariants, settings normalization/write ordering, note keys, note normalization/migration, note CRUD, conflict-backup CRUD and sanitization, rich-text sanitization and conversion, all four export formats, filename sanitization, custom names and hashing. Later phases add video-ID parsing, backup import validation and library queries.
+- Unit tests cover manifest invariants, settings normalization/write ordering, fail-soft behavior when extension storage is unavailable, note keys, note normalization/migration, note CRUD, conflict-backup CRUD and sanitization, rich-text sanitization and conversion, all four export formats, filename sanitization, custom names and hashing. Later phases add video-ID parsing, backup import validation and library queries.
 
 ### Manual real-YouTube matrix
 

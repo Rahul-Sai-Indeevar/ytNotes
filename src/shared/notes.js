@@ -1,4 +1,4 @@
-import { api, callApi } from "./browser.js";
+import { callApi, getStorageLocal } from "./browser.js";
 import {
   htmlToPlainText,
   plainTextToHtml,
@@ -18,22 +18,26 @@ export function conflictKey(videoId) {
 
 export async function loadNote(videoId) {
   const key = noteKey(videoId);
-  const result = await callApi(api.storage.local.get, api.storage.local, key);
+  const storage = getStorageLocal();
+  const result = await callApi(storage?.get, storage, key);
   return normalizeNote(result?.[key], videoId);
 }
 
 export async function saveNote(note) {
-  await callApi(api.storage.local.set, api.storage.local, {
+  const storage = getStorageLocal();
+  await callApi(storage?.set, storage, {
     [noteKey(note.videoId)]: note,
   });
 }
 
 export async function deleteNote(videoId) {
-  await callApi(api.storage.local.remove, api.storage.local, noteKey(videoId));
+  const storage = getStorageLocal();
+  await callApi(storage?.remove, storage, noteKey(videoId));
 }
 
 export async function listNotes() {
-  const all = (await callApi(api.storage.local.get, api.storage.local, null)) ?? {};
+  const storage = getStorageLocal();
+  const all = (await callApi(storage?.get, storage, null)) ?? {};
   return Object.entries(all)
     .filter(([key]) => key.startsWith(NOTE_PREFIX))
     .map(([key, value]) => normalizeNote(value, key.slice(NOTE_PREFIX.length)))
@@ -50,7 +54,8 @@ export async function saveConflictBackup(note) {
     backedUpAt: finiteOr(note.backedUpAt, now),
     reason: typeof note.reason === "string" ? note.reason : "conflict",
   };
-  await callApi(api.storage.local.set, api.storage.local, {
+  const storage = getStorageLocal();
+  await callApi(storage?.set, storage, {
     [conflictKey(backup.videoId)]: backup,
   });
   return backup;
@@ -58,7 +63,8 @@ export async function saveConflictBackup(note) {
 
 export async function loadConflictBackup(videoId) {
   const key = conflictKey(videoId);
-  const result = await callApi(api.storage.local.get, api.storage.local, key);
+  const storage = getStorageLocal();
+  const result = await callApi(storage?.get, storage, key);
   const raw = result?.[key];
   const note = normalizeNote(raw, videoId);
   if (!note) return null;
@@ -70,11 +76,8 @@ export async function loadConflictBackup(videoId) {
 }
 
 export async function deleteConflictBackup(videoId) {
-  await callApi(
-    api.storage.local.remove,
-    api.storage.local,
-    conflictKey(videoId),
-  );
+  const storage = getStorageLocal();
+  await callApi(storage?.remove, storage, conflictKey(videoId));
 }
 
 export function normalizeNote(raw, videoId) {
