@@ -141,6 +141,10 @@ ${wordHead}
   body { margin: 0; padding: 28px; color: #16181d; background: #fff; font: 11pt/1.55 Calibri, "Segoe UI", Arial, sans-serif; }
   .ytn-notes { white-space: pre-wrap; overflow-wrap: anywhere; }
   .ytn-notes mark { color: #111820; border-radius: 2px; padding: 0 1px; }
+  .ytn-notes mark[data-ytn-color="yellow"] { background-color: #ffe58a; }
+  .ytn-notes mark[data-ytn-color="pink"] { background-color: #ffc2d9; }
+  .ytn-notes mark[data-ytn-color="blue"] { background-color: #b8ddff; }
+  .ytn-notes mark[data-ytn-color="green"] { background-color: #c8f3c8; }
 </style>
 </head>
 <body>

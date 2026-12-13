@@ -78,11 +78,13 @@ test("highlighted markup is preserved in Word-compatible and HTML exports", () =
     doc.content,
     /<mark data-ytn-color="pink" style="background-color: #ffc2d9; color: #111820;">important<\/mark>/,
   );
+  assert.match(doc.content, /mark\[data-ytn-color="pink"\]/);
 
   const html = buildExport(richNote, "html", exportedAt);
   assert.equal(html.extension, "html");
   assert.equal(html.mime, "text/html");
   assert.match(html.content, /<mark data-ytn-color="pink"/);
+  assert.match(html.content, /mark\[data-ytn-color="pink"\]/);
 
   const markdown = buildExport(richNote, "md", exportedAt);
   assert.match(
