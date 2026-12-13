@@ -1,5 +1,4 @@
 import {
-  escapeHtml,
   htmlToMarkdown,
   htmlToPlainText,
   noteToHtml,
@@ -81,29 +80,18 @@ export function filenameForFormat(value, format = "md", fallback = "youtube-note
 
 export function buildExport(note, format = "md", exportedAt = Date.now(), options = {}) {
   const info = formatInfo(format);
-  const title = singleLine(note?.title) || "YouTube lecture";
-  const videoId = singleLine(note?.videoId) || "unknown";
-  const url = singleLine(note?.url);
-  const channel = singleLine(note?.channel);
   const notesHtml = noteToHtml(note);
   const content = String(
     note?.content ?? htmlToPlainText(notesHtml),
   );
-  const metadata = {
-    title,
-    videoId,
-    url,
-    channel,
-    exportedAt,
-  };
 
   let body;
   if (info.id === "txt") {
-    body = buildTextExport(metadata, content);
+    body = content;
   } else if (info.id === "md") {
-    body = buildMarkdownExport(metadata, htmlToMarkdown(notesHtml));
+    body = htmlToMarkdown(notesHtml);
   } else {
-    body = buildHtmlExport(metadata, notesHtml, info.id === "doc");
+    body = buildHtmlExport(notesHtml, info.id === "doc");
   }
 
   return {
@@ -131,42 +119,7 @@ export function hashContent(value) {
   return (hash >>> 0).toString(16).padStart(8, "0");
 }
 
-function buildMarkdownExport(meta, notes) {
-  const lines = [`# ${meta.title}`, ""];
-  if (meta.url) lines.push(`- **Video:** ${meta.url}`);
-  lines.push(`- **Video ID:** ${meta.videoId}`);
-  if (meta.channel) lines.push(`- **Channel:** ${meta.channel}`);
-  lines.push(`- **Exported:** ${new Date(meta.exportedAt).toISOString()}`);
-  lines.push("", "---", "", notes);
-  return lines.join("\n");
-}
-
-function buildTextExport(meta, notes) {
-  const lines = [meta.title, ""];
-  if (meta.url) lines.push(`Video: ${meta.url}`);
-  lines.push(`Video ID: ${meta.videoId}`);
-  if (meta.channel) lines.push(`Channel: ${meta.channel}`);
-  lines.push(`Exported: ${new Date(meta.exportedAt).toISOString()}`);
-  lines.push("", "---", "", notes);
-  return lines.join("\n");
-}
-
-function buildHtmlExport(meta, notesHtml, word) {
-  const exported = new Date(meta.exportedAt).toISOString();
-  const metaItems = [`<li><strong>Video ID:</strong> ${escapeHtml(meta.videoId)}</li>`];
-  if (meta.url) {
-    const href = escapeAttribute(meta.url);
-    metaItems.unshift(
-      `<li><strong>Video:</strong> <a href="${href}">${escapeHtml(meta.url)}</a></li>`,
-    );
-  }
-  if (meta.channel) {
-    metaItems.push(
-      `<li><strong>Channel:</strong> ${escapeHtml(meta.channel)}</li>`,
-    );
-  }
-  metaItems.push(`<li><strong>Exported:</strong> ${escapeHtml(exported)}</li>`);
-
+function buildHtmlExport(notesHtml, word) {
   const wordMarkup = word
     ? ' xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" xmlns="http://www.w3.org/TR/REC-html40"'
     : "";
@@ -183,35 +136,16 @@ function buildHtmlExport(meta, notesHtml, word) {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 ${wordHead}
-<title>${escapeHtml(meta.title)}</title>
+<title>Notes</title>
 <style>
   body { margin: 0; padding: 28px; color: #16181d; background: #fff; font: 11pt/1.55 Calibri, "Segoe UI", Arial, sans-serif; }
-  h1 { margin: 0 0 10px; font-size: 20pt; line-height: 1.2; }
-  .ytn-meta { margin: 0 0 16px; padding: 0; list-style: none; color: #555b66; font-size: 9.5pt; }
-  .ytn-meta li { margin: 2px 0; overflow-wrap: anywhere; }
-  .ytn-rule { border: 0; border-top: 1px solid #d9dce2; margin: 16px 0; }
   .ytn-notes { white-space: pre-wrap; overflow-wrap: anywhere; }
   .ytn-notes mark { color: #111820; border-radius: 2px; padding: 0 1px; }
 </style>
 </head>
 <body>
-<article>
-  <h1>${escapeHtml(meta.title)}</h1>
-  <ul class="ytn-meta">${metaItems.join("")}</ul>
-  <hr class="ytn-rule">
-  <div class="ytn-notes">${notesHtml}</div>
-</article>
+<div class="ytn-notes">${notesHtml}</div>
 </body>
 </html>
 `;
-}
-
-function singleLine(value) {
-  return String(value ?? "")
-    .replace(/[\r\n\t]+/g, " ")
-    .trim();
-}
-
-function escapeAttribute(value) {
-  return escapeHtml(value).replace(/"/g, "&quot;");
 }

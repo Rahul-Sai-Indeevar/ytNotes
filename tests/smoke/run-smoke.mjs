@@ -427,9 +427,9 @@ for (const [name, channel] of [
       const text = path ? readFileSync(path, "utf8") : "";
       downloadWorked =
         filename === "My Custom Notes.txt" &&
-        text.includes("Fake Lecture") &&
-        text.includes("Video ID: abcdefghijk") &&
-        text.includes("a b");
+        text.includes("a b") &&
+        !text.includes("Fake Lecture") &&
+        !text.includes("Video ID: abcdefghijk");
       console.log(
         `  download: ${downloadWorked ? "ok" : "FAIL"} (${filename})`,
       );

@@ -109,8 +109,7 @@ A cross-browser extension that puts a translucent, resizable notes panel directl
 
 ### Phase 4 deliverables
 
-- Markdown (default) and plain-text exports with title, URL, video ID, channel when available, export timestamp and the note body.
-- Cross-platform filename sanitization (invalid characters, trailing dots/spaces, length, Windows reserved names) and a dated filename.
+- Markdown (default) and plain-text exports containing only the note body (highlights are preserved as inline `<mark>` HTML in Markdown/DOC/HTML; TXT is plain text). Cross-platform filename sanitization and a default filename derived from title/video ID/date.
 - Blob download in the content script plus a clipboard-copy button with a selection-based fallback.
 - Custom close dialog: **Download & close**, **Close without downloading**, **Cancel**. The draft is always flushed first.
 - Custom clear dialog with an 8-second **Undo** button.
@@ -311,7 +310,7 @@ Notes are keyed by the 11-character YouTube video ID. The same lecture opened fr
 - `storage.onChanged` watches the current video key. If another tab writes while this tab is dirty, autosave pauses and a conflict bar offers **Reload** or **Keep mine**.
 - If the user navigates or closes while that conflict bar is open, the local version is saved to `ytn:v1:conflict:<videoId>`. The next visit shows **Restore** / **Discard** so the local text is not silently lost.
 - Exports are generated from the editor's current HTML/text, not a stale storage value. The note stores `lastExportedAt` and an FNV-1a `lastExportedHash` over the current HTML, so closing without changes after an export or copy does not prompt.
-- Copy writes only the notes. Rich clipboard targets get sanitized `text/html` (with highlights); all other targets get plain note text. Download metadata stays in the downloaded file, not on the clipboard.
+- Copy writes only the notes. Rich clipboard targets get sanitized `text/html` (with highlights); all other targets get plain note text. Downloads contain only the notes; the default file name still carries title/video ID/date and remains editable.
 
 Title, URL and channel (when available) are captured with each draft. The notes library, search and batch export are Phase 6.
 
@@ -591,7 +590,7 @@ Estimates assume one developer and include manual QA time.
 
 ### Phase 4 — Save, clear and close (1 day) — complete
 
-- [x] Markdown and TXT generation with title, URL, video ID, channel and date metadata.
+- [x] Markdown/TXT/DOC/HTML generation containing only the note body, with a default file name derived from title/video ID/date.
 - [x] Cross-platform filename sanitization, including Windows reserved names.
 - [x] Blob download and clipboard copy; fallback path if a browser blocks it.
 - [x] Clear confirmation and an 8-second undo control.
@@ -603,7 +602,7 @@ Estimates assume one developer and include manual QA time.
 
 **Acceptance:** files download and open correctly in all three browsers; clear/undo works; closing never deletes a draft; the prompt logic matches the rules above; copying never includes metadata.
 
-**Verification:** Chromium and Edge smoke highlight the draft, reload and verify the mark, download a custom-named TXT through the format dialog, verify clipboard text contains only the notes, confirm the close prompt disappears after export/copy, and exercise the custom clear/undo path. Unit tests cover Markdown/TXT/DOC/HTML output, metadata, highlight markup, filename sanitization and hashing. Firefox download/clipboard behavior remains in the manual matrix.
+**Verification:** Chromium and Edge smoke highlight the draft, reload and verify the mark, download a custom-named TXT through the format dialog, verify clipboard text contains only the notes, confirm the close prompt disappears after export/copy, and exercise the custom clear/undo path. Unit tests cover Markdown/TXT/DOC/HTML output, highlight markup, filename sanitization and hashing. Firefox download/clipboard behavior remains in the manual matrix.
 
 ### Phase 5 — SPA and fullscreen hardening (1 day) — complete
 
@@ -679,7 +678,7 @@ npm test        # manifest, settings, note CRUD, export and hashing tests
   - minimize and restore;
   - close prompts for an unexported draft, **Close without downloading** hides the panel, and the launcher reopens it;
   - a yellow highlight is applied, persists through autosave and is restored after reload;
-  - the download dialog accepts a custom format and file name; the downloaded TXT has the expected name and metadata;
+  - the download dialog accepts a custom format and file name; the downloaded TXT has the expected name and notes-only content;
   - clipboard copy yields only `a b`, with no title, URL, video ID or timestamp;
   - a second close after export/copy does not prompt;
   - a header drag and the per-video draft survive a page reload (settings + notes storage);

@@ -38,18 +38,14 @@ test("exportFilename includes title, video ID and date", () => {
   );
 });
 
-test("Markdown export includes metadata and the note body", () => {
+test("Markdown export contains only the note body", () => {
   const result = buildExport(note, "md", exportedAt);
   assert.equal(result.format, "md");
   assert.equal(result.extension, "md");
   assert.equal(result.mime, "text/markdown");
   assert.match(result.filename, /\.md$/);
-  assert.match(result.content, /^# Physics: Week 1 \/ Forces\?/);
-  assert.match(result.content, /- \*\*Video:\*\* https:\/\/www\.youtube\.com/);
-  assert.match(result.content, /- \*\*Video ID:\*\* abcdefghijk/);
-  assert.match(result.content, /- \*\*Channel:\*\* Example University/);
-  assert.match(result.content, /- \*\*Exported:\*\* 2026-12-09T12:00:00\.000Z/);
-  assert.match(result.content, /# My notes\n\nF = ma$/);
+  assert.equal(result.content, "# My notes\n\nF = ma");
+  assert.doesNotMatch(result.content, /Physics|youtube\.com|abcdefghijk|Example University|Exported/);
 });
 
 test("custom file names are sanitized and get the selected extension", () => {
@@ -102,17 +98,16 @@ test("buildExport accepts a user-supplied file name", () => {
   assert.equal(result.filename, "Lecture summary.txt");
 });
 
-test("TXT export uses plain metadata", () => {
+test("TXT export contains only the plain-text notes", () => {
   const result = buildExport(note, "txt", exportedAt);
   assert.equal(result.format, "txt");
   assert.equal(result.mime, "text/plain");
   assert.match(result.filename, /\.txt$/);
-  assert.match(result.content, /^Physics: Week 1 \/ Forces\?\n\nVideo: /);
-  assert.match(result.content, /Video ID: abcdefghijk/);
-  assert.match(result.content, /Exported: 2026-12-09T12:00:00\.000Z/);
+  assert.equal(result.content, "# My notes\n\nF = ma");
+  assert.doesNotMatch(result.content, /Physics|youtube\.com|abcdefghijk|Example University|Exported/);
 });
 
-test("empty titles fall back and single-line metadata is flattened", () => {
+test("empty titles fall back and highlight markup is preserved in all formats", () => {
   const result = buildExport(
     {
       videoId: "abcdefghijk",
@@ -124,9 +119,8 @@ test("empty titles fall back and single-line metadata is flattened", () => {
     "md",
     exportedAt,
   );
-  assert.match(result.content, /^# YouTube lecture/);
-  assert.match(result.content, /Channel:\*\* Line one Line two/);
-  assert.doesNotMatch(result.content, /Video:\*\*/);
+  assert.equal(result.content, "body");
+  assert.doesNotMatch(result.content, /Physics|youtube\.com|abcdefghijk|Example University|Line one|Exported/);
 });
 
 test("hashContent is deterministic and changes with content", () => {

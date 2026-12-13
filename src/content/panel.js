@@ -117,6 +117,16 @@ export class NotesPanel {
     } catch (error) {
       console.warn("[Lecture Notes] Could not watch note changes", error);
     }
+    try {
+      const manifest = api.runtime?.getManifest?.();
+      const version = manifest?.version ?? "unknown";
+      if (!window.__lectureNotesVersionLogged) {
+        window.__lectureNotesVersionLogged = true;
+        console.info(`[Lecture Notes] content script v${version} loaded`);
+      }
+    } catch {
+      // Version logging is best-effort only.
+    }
     return this;
   }
 
