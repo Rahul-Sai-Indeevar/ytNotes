@@ -45,6 +45,20 @@ export async function listNotes() {
     .sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
+export async function listNoteKeys() {
+  const storage = getStorageLocal();
+  const all = (await callApi(storage?.get, storage, null)) ?? {};
+  return Object.keys(all).filter((key) => key.startsWith(NOTE_PREFIX));
+}
+
+export async function deleteAllNotes() {
+  const storage = getStorageLocal();
+  const keys = await listNoteKeys();
+  await Promise.all(
+    keys.map((key) => callApi(storage?.remove, storage, key)),
+  );
+}
+
 export async function saveConflictBackup(note) {
   const normalized = normalizeNote(note, note?.videoId ?? "");
   if (!normalized?.videoId) throw new TypeError("A video ID is required");

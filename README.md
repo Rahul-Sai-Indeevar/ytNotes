@@ -2,7 +2,7 @@
 
 A cross-browser extension that puts a translucent, resizable notes panel directly on YouTube lecture pages. Notes autosave per video as a draft, can be exported as a file, and typing in the panel does not trigger YouTube's Space/K/J/L/arrow-key shortcuts.
 
-> **Status: Phase 5 complete (v0.6.1).** The panel shell, keyboard firewall, per-video draft autosave, draft restore, conflict detection and recovery, fullscreen host migration, stale-host/watchdog repair, miniplayer hiding, Markdown/TXT/Word-compatible/HTML export with a format-and-filename dialog, notes-only clipboard copy, colored sentence highlights, clear-and-undo, custom close/clear dialogs and export-aware close prompting are working. The notes library, live keyboard matrix and cross-browser QA are the next phases.
+> **Status: Phase 6 complete (v0.6.3).** Adds the options page with live-applied settings, the notes library with search, JSON backup import/export, and storage usage. The live YouTube keyboard matrix and cross-browser QA are the next phases.
 
 > Not affiliated with, endorsed by, or sponsored by YouTube or Google.
 
@@ -70,7 +70,7 @@ A cross-browser extension that puts a translucent, resizable notes panel directl
 | 3 | Keyboard/mouse firewall on real YouTube | Firewall built; live matrix pending |
 | 4 | Rich editor, colored highlights, MD/TXT/DOC/HTML export dialog, notes-only clipboard, clear/undo, close dialog | **Complete** |
 | 5 | SPA navigation, fullscreen, ads/live/playlist hardening | **Complete** |
-| 6 | Background action/command, options page, notes library, import/export | Toolbar/commands done; library/import pending |
+| 6 | Background action/command, options page, notes library, import/export | **Complete** |
 | 7 | Cross-browser QA, packaging, store assets | Not started |
 | 8 | Optional AI polish + LaTeX preview | Not started |
 | 9 | Documentation, privacy policy, release | Not started |
@@ -135,6 +135,14 @@ A cross-browser extension that puts a translucent, resizable notes panel directl
 - **Playback modes.** Ads, live streams, premieres and playlist `/watch` URLs continue to use the same 11-character video ID and draft. Theater mode is clamped by the existing resize handler. Miniplayer mode hides the panel and restores it when the miniplayer closes; the draft is flushed first.
 - **Conflict recovery.** If a navigation or close happens while the multi-tab conflict bar is open, the local version is written to `ytn:v1:conflict:<videoId>` instead of being dropped. Returning to the video shows a **Restore** / **Discard** recovery bar. Restoring saves the local version and removes the backup; explicit **Reload** from the conflict bar discards the backup.
 - **Verification.** Smoke covers fullscreen-class migration in and out, host removal/watchdog reattachment, miniplayer hide/restore, stale-host cleanup, conflict navigation away/back, restore, storage save and backup cleanup. Unit tests cover the conflict-backup namespace, sanitization and CRUD.
+
+### Phase 6 deliverables — settings, notes library and backups
+
+- **Options page.** A real settings page (`chrome://extensions` → Details → Extension options) with panel settings: default opacity, font size, theme, default export format and the close prompt. Changes are saved to extension storage and applied to open panels without reloading the extension.
+- **Notes library.** Lists every saved draft with its title, video ID, updated time and a text preview. Search filters by title or note text; each note can be opened on YouTube, exported in any supported format, or deleted.
+- **JSON backup import/export.** Export all notes plus current settings to one JSON file (`lecture-notes-backup-<date>.json`). Import backups in merge mode (keep the newer version of duplicate notes) or replace mode (remove all existing notes first). The exported file contains only your notes and settings.
+- **Storage usage.** Shows the saved note count, bytes used and approximate storage quota, refreshed on demand.
+- **Live-applied settings.** The panel watches `storage.onChanged` for `ytn:v1:settings`, so opacity, font size, theme and default export format take effect in open panels immediately.
 
 ---
 

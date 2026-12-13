@@ -34,7 +34,9 @@ import {
   MARGIN,
   MIN_HEIGHT,
   MIN_WIDTH,
+  SETTINGS_KEY,
   getSettings,
+  normalizeSettings,
   updateSettings,
 } from "../shared/storage.js";
 
@@ -111,6 +113,7 @@ export class NotesPanel {
 
     this.build();
     this.applyAll();
+    this.applySettings();
     this.attachEvents();
     try {
       api.storage?.onChanged?.addListener(this.onStorageChanged);
@@ -496,6 +499,22 @@ export class NotesPanel {
     this.opacityEl.value = String(Math.round(this.settings.opacity * 100));
     this.applyHostStyles();
     this.updateFromInput();
+  }
+
+  applySettings() {
+    if (!this.settings) return;
+    if (this.editor) {
+      applyEditorStyles(this.editor, this.settings.fontSize);
+    }
+    const theme = this.settings.theme;
+    if (theme === "light") {
+      this.host.style.colorScheme = "light";
+    } else if (theme === "dark") {
+      this.host.style.colorScheme = "dark";
+    } else {
+      this.host.style.removeProperty("color-scheme");
+    }
+    this.applyHostStyles();
   }
 
   applyHostStyles() {
@@ -1199,6 +1218,16 @@ export class NotesPanel {
 
   handleStorageChanged(changes, areaName) {
     if (areaName && areaName !== "local") return;
+
+    if (SETTINGS_KEY in changes) {
+      const next = changes[SETTINGS_KEY].newValue;
+      if (next && typeof next === "object") {
+        this.settings = normalizeSettings(next);
+        this.applySettings();
+      }
+      return;
+    }
+
     if (!this.videoId || !(noteKey(this.videoId) in changes)) return;
 
     const newValue = changes[noteKey(this.videoId)].newValue;

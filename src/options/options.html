@@ -10,34 +10,102 @@
     <main>
       <header>
         <h1>Lecture Notes for YouTube</h1>
-        <p class="muted">Version <span id="version">—</span></p>
+        <p class="muted">Version <span id="version">—</span> · Settings and notes library</p>
       </header>
 
       <section class="card">
-        <h2>Notes panel</h2>
-        <p>
-          Open any YouTube watch page. The translucent notes panel is available
-          from the right edge, and the toolbar action or
-          <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd> toggles it.
-        </p>
+        <h2>Panel settings</h2>
+        <p class="muted">Changes apply to open YouTube tabs without reloading the extension.</p>
+        <form id="settings-form" novalidate>
+          <div class="field">
+            <label class="ytn-field-label">Default opacity</label>
+            <input type="range" id="setting-opacity" min="50" max="100" step="1" />
+            <span class="ytn-field-value" id="setting-opacity-value">88%</span>
+            <p class="ytn-field-hint">Translucency of the notes panel on watch pages.</p>
+          </div>
+          <div class="field">
+            <label class="ytn-field-label">Font size</label>
+            <select id="setting-font-size">
+              <option value="12">12 px</option>
+              <option value="14">14 px</option>
+              <option value="16">16 px</option>
+              <option value="18">18 px</option>
+              <option value="20">20 px</option>
+            </select>
+            <p class="ytn-field-hint">Editor text size inside the panel.</p>
+          </div>
+          <div class="field">
+            <label class="ytn-field-label">Theme</label>
+            <select id="setting-theme">
+              <option value="auto">Follow system</option>
+              <option value="light">Light</option>
+              <option value="dark">Dark</option>
+            </select>
+          </div>
+          <div class="field">
+            <label class="ytn-field-label">Default export format</label>
+            <select id="setting-save-format">
+              <option value="md">Markdown (.md)</option>
+              <option value="txt">Plain text (.txt)</option>
+              <option value="doc">Word-compatible (.doc)</option>
+              <option value="html">Web page (.html)</option>
+            </select>
+            <p class="ytn-field-hint">Pre-selected in the panel's download dialog.</p>
+          </div>
+          <div class="field">
+            <label class="ytn-field checkbox">
+              <input type="checkbox" id="setting-ask-before-close" checked />
+              Ask before closing the panel with unsaved notes
+            </label>
+            <p class="ytn-field-hint">When off, closing the panel never prompts for a download.</p>
+          </div>
+        </form>
+        <p id="settings-status" class="status muted"></p>
       </section>
 
       <section class="card">
-        <h2>Settings and library</h2>
-        <p>
-          Notes autosave per video and restore when you return to the lecture.
-          Theme, opacity defaults, font size, export format, the notes library
-          and backup tools are scheduled for Phase 6.
-        </p>
+        <h2>Notes library</h2>
+        <p class="muted">All saved drafts, keyed by video. Search, export or delete any note.</p>
+        <div class="library-toolbar">
+          <label class="ytn-field-label" style="margin:0;">Export format</label>
+          <select id="library-export-format"></select>
+          <input type="search" id="library-search" placeholder="Search by title or note text…" />
+          <button type="button" id="library-refresh">Refresh</button>
+        </div>
+        <p id="library-count" class="muted"></p>
+        <ul id="library-list" class="library-list"></ul>
+        <p id="library-empty" class="muted" hidden>No notes saved yet.</p>
       </section>
 
       <section class="card">
-        <h2>Where are my notes stored?</h2>
-        <p>
-          Notes are saved in the browser's extension storage, per video. They
-          are not readable by YouTube page scripts and are not uploaded
-          anywhere.
-        </p>
+        <h2>Backup &amp; restore</h2>
+        <p class="muted">Export every saved draft as one JSON file, or import a backup you exported earlier.</p>
+        <div class="field">
+          <button type="button" id="backup-export">Export all notes as JSON</button>
+          <p class="ytn-field-hint">The file contains only your notes and settings. Nothing is uploaded anywhere.</p>
+        </div>
+        <fieldset class="field" id="backup-import-field" hidden>
+          <legend>Import backup</legend>
+          <input type="file" id="backup-import" accept=".json" />
+          <p class="ytn-field-hint">Choose how to handle notes you already have saved.</p>
+          <label class="ytn-field checkbox">
+            <input type="radio" name="backup-mode" value="merge" checked />
+            Merge: keep the newer version of duplicate notes
+          </label>
+          <label class="ytn-field checkbox">
+            <input type="radio" name="backup-mode" value="replace" />
+            Replace: remove all existing notes first
+          </label>
+          <button type="button" id="backup-import-btn">Import backup</button>
+        </fieldset>
+        <p id="backup-status" class="status muted"></p>
+      </section>
+
+      <section class="card">
+        <h2>Storage usage</h2>
+        <p class="muted">Extension storage used by this extension (notes + settings).</p>
+        <p id="storage-info" class="muted">—</p>
+        <button type="button" id="storage-refresh">Refresh</button>
       </section>
     </main>
     <script src="options.js"></script>
