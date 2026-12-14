@@ -74,9 +74,10 @@ test("highlighted markup is preserved in Word-compatible and HTML exports", () =
   assert.equal(doc.mime, "application/msword");
   assert.match(doc.filename, /\.doc$/);
   assert.match(doc.content, /Word\.Document/);
+  // Word-compatible .doc converts <mark> to <span> with inline background color.
   assert.match(
     doc.content,
-    /<mark data-ytn-color="pink" style="background-color: #ffc2d9; color: #111820;">important<\/mark>/,
+    /<span[^>]*style="[^"]*background-color:\s*#ffc2d9[^"]*"[^>]*>important<\/span>/,
   );
   assert.match(doc.content, /mark\[data-ytn-color="pink"\]/);
 

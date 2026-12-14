@@ -14,7 +14,7 @@ import {
   getSettings,
   updateSettings,
 } from "../shared/storage.js";
-import { deleteNote, listNotes } from "../shared/notes.js";
+import { deleteNote, listNotes, loadNote, saveNote } from "../shared/notes.js";
 import { exportAllNotes, importBackup, validateBackup } from "../shared/backup.js";
 import { EXPORT_FORMATS, buildExport, formatInfo } from "../shared/export.js";
 import { htmlToPlainText } from "../shared/rich-text.js";
@@ -51,6 +51,11 @@ const els = {
   backupStatus: document.getElementById("backup-status"),
   storageInfo: document.getElementById("storage-info"),
   storageRefresh: document.getElementById("storage-refresh"),
+  renameDialog: document.getElementById("rename-dialog"),
+  renameInput: document.getElementById("rename-input"),
+  renameCancel: document.getElementById("rename-cancel"),
+  renameSave: document.getElementById("rename-save"),
+  renameStatus: document.getElementById("rename-status"),
 };
 
 let settings = { ...DEFAULT_SETTINGS };
@@ -265,6 +270,11 @@ function renderLibrary() {
             }, "Export"),
             el("button", {
               type: "button",
+              "data-action": "rename",
+              "data-video-id": note.videoId,
+            }, "Rename"),
+            el("button", {
+              type: "button",
               "data-action": "delete",
               "data-video-id": note.videoId,
             }, "Delete"),
@@ -288,6 +298,50 @@ async function deleteNoteFromLibrary(videoId) {
   } catch (error) {
     console.error(LOG, "Could not delete note", error);
     setStatus(els.backupStatus, "Could not delete note", "bad");
+  }
+}
+
+async function renameNoteFromLibrary(videoId) {
+  const note = notes.find((n) => n.videoId === videoId);
+  if (!note) return;
+  if (!els.renameDialog || !els.renameInput) return;
+
+  els.renameInput.value = note.title;
+  els.renameStatus.textContent = "";
+  els.renameDialog.showModal();
+
+  // Store the videoId on the dialog for the save handler to use.
+  els.renameDialog.dataset.videoId = videoId;
+}
+
+async function saveRename() {
+  const videoId = els.renameDialog?.dataset.videoId;
+  const newTitle = els.renameInput?.value?.trim();
+  if (!videoId || !newTitle) {
+    setStatus(els.renameStatus, "Please enter a title", "bad");
+    return;
+  }
+
+  const note = notes.find((n) => n.videoId === videoId);
+  if (!note) {
+    setStatus(els.renameStatus, "Note not found", "bad");
+    return;
+  }
+
+  try {
+    const updated = {
+      ...note,
+      title: newTitle,
+      updatedAt: Date.now(),
+    };
+    await saveNote(updated);
+    els.renameDialog.close();
+    await loadLibrary();
+    setStatus(els.settingsStatus, "Note renamed", "ok");
+    setTimeout(() => setStatus(els.settingsStatus, ""), 1500);
+  } catch (error) {
+    console.error(LOG, "Could not rename note", error);
+    setStatus(els.renameStatus, "Could not rename note", "bad");
   }
 }
 
@@ -458,6 +512,8 @@ async function init() {
       const videoId = button.dataset.videoId;
       if (button.dataset.action === "export") {
         void exportNoteFromLibrary(videoId);
+      } else if (button.dataset.action === "rename") {
+        void renameNoteFromLibrary(videoId);
       } else if (button.dataset.action === "delete") {
         void deleteNoteFromLibrary(videoId);
       }
@@ -478,6 +534,20 @@ async function init() {
   }
   if (els.backupImportBtn) {
     els.backupImportBtn.addEventListener("click", () => void importBackupFile());
+  }
+  if (els.renameSave) {
+    els.renameSave.addEventListener("click", () => void saveRename());
+  }
+  if (els.renameCancel) {
+    els.renameCancel.addEventListener("click", () => {
+      els.renameDialog.close();
+    });
+  }
+  if (els.renameDialog) {
+    els.renameDialog.addEventListener("close", () => {
+      els.renameInput.value = "";
+      els.renameStatus.textContent = "";
+    });
   }
 }
 

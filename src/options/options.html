@@ -107,6 +107,19 @@
         <p id="storage-info" class="muted">—</p>
         <button type="button" id="storage-refresh">Refresh</button>
       </section>
+
+      <dialog id="rename-dialog" class="rename-dialog">
+        <form method="dialog">
+          <h3>Rename note</h3>
+          <label class="ytn-field-label">New title</label>
+          <input type="text" id="rename-input" class="ytn-field-input" />
+          <div class="dialog-actions">
+            <button type="button" id="rename-cancel">Cancel</button>
+            <button type="button" id="rename-save" class="is-primary">Save</button>
+          </div>
+          <p id="rename-status" class="status muted"></p>
+        </form>
+      </dialog>
     </main>
     <script src="options.js"></script>
   </body>

@@ -130,6 +130,21 @@ function buildHtmlExport(notesHtml, word) {
       "</w:WordDocument></xml><![endif]-->"
     : "";
 
+  // Word's HTML import often ignores <mark> elements and attribute selectors in
+  // <style> blocks, so convert highlights to <span> with inline background color
+  // for the Word-compatible .doc export. Inline styles are preserved for both.
+  let bodyHtml = notesHtml;
+  if (word) {
+    bodyHtml = notesHtml.replace(
+      /<mark\s+data-ytn-color="([^"]+)"\s+style="([^"]*)">([\s\S]*?)<\/mark>/gi,
+      (match, color, style, inner) => {
+        // The style attribute from sanitizeHtml already carries
+        // background-color; reuse it as-is for Word compatibility.
+        return `<span style="${style}">${inner}</span>`;
+      },
+    );
+  }
+
   return `<!doctype html>
 <html${wordMarkup}>
 <head>
@@ -148,7 +163,7 @@ ${wordHead}
 </style>
 </head>
 <body>
-<div class="ytn-notes">${notesHtml}</div>
+<div class="ytn-notes">${bodyHtml}</div>
 </body>
 </html>
 `;
